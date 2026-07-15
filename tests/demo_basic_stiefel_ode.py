@@ -7,17 +7,20 @@ import jax.numpy as jnp
 import jax.numpy.linalg as jla
 from jax import random, jvp, grad
 import jaxopt
-import optax
+# import optax
 
 
 from jmode.utils.utils import (grand, tdot, complement_basis_for_vector,
                                    tTdot, esqrtm, sym, unvec_skew, sym2)
 
+
+from jmode.manifolds.stiefel import Stiefel
+
+
 from jmode.optimizer.optimizer import rtr, riemannian_steepest_descent
 
 
-from jmode.manifolds.basic_stiefel_ode import (
-    Stiefel, ParametrizedStiefelODEBasicTest)
+from jmode.models.basic_stiefel_ode import ParametrizedStiefelODEBasicTest
 
 jax.config.update("jax_enable_x64", True)
 
@@ -118,7 +121,7 @@ def compareSim():
     key = random.PRNGKey(0)
     alpha = jnp.array([1., .5])
 
-    msf = Stiefel(n, p, alpha)
+    msf = Stiefel((n, p), alpha)
 
     t0 = 0.
     t_final = .5
@@ -169,7 +172,7 @@ def compareSim():
         yeusave = []
         for i in range(n_steps):
             y, mu = stf_ode.forward_step(t0, h, x, x.copy(), jnp.zeros((p, p)), alp, 10)
-            yeu = self.man.retract(yeu, h*self.vector_field(t, yeu, alp))
+            yeu = self.man._retract(yeu, h*self.vector_field(t, yeu, alp))
             yeusave.append(yeu)
             # print(i, jnp.sqrt(jnp.sum(diff**2) + jnp.sum(diff1**2)))
             
@@ -293,7 +296,7 @@ def compareSim():
         diff = y - mnf.n_func(y, mu) - y0 - h*self.K(t, h, y0, y, alp)
         diff1 = mnf.constraint(y)
 
-        d_diff = dy - mnf.d_n_func(y, mu, dy) - mnf.n_func(y, dmu) \
+        d_diff = dy - mnf.d_n_func(y, dy, mu) - mnf.n_func(y, dmu) \
             - h*self.Kx1(t, h, y0, y, alp, dy)
         d_diff1 = mnf.d_constraint(y, dy)
         
@@ -666,9 +669,6 @@ def compareSim():
         lambda t, x, alp: jax_gG3(t, x, alp, amat),            
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
         (t0, t_final, n_div, n_inner))
-
-
-    
 
     print(retxg[-1])
     

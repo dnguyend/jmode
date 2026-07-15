@@ -1,6 +1,3 @@
-from functools import partial
-
-
 import jax
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
@@ -9,7 +6,7 @@ from jax import random, jvp, grad
 from jmode.utils.utils import (grand, tdot, complement_basis_for_vector,
                                    tTdot, esqrtm, sym2)
 
-from jmode.manifolds.basic_grassmann_ode import (
+from jmode.models.basic_grassmann_ode import (
     Grassmann, ParametrizedGrassmannODEBasicTest)
 
 jax.config.update("jax_enable_x64", True)
@@ -112,7 +109,7 @@ def testGrassmann():
     p = 3
     key = random.PRNGKey(0)
 
-    mgr = Grassmann(n, p)
+    mgr = Grassmann((n, p))
 
     x, key = mgr.rand_point(key)
     dw, key = grand(key, (n, p))
@@ -122,11 +119,6 @@ def testGrassmann():
     qq, key = grand(key, (p, p))
     qq, _ = jla.qr(qq)
     
-    ret2 = mgr.d_approx_nearest(dw, dw2)
-    
-    print(cz(jax.jvp(mgr.approx_nearest, (dw,), (dw2,))[1]
-             - ret2[1]))
-
     gr_ode = ParametrizedGrassmannODEBasicTest(
         mgr, static_pars=jnp.array([.1, .2]))
     
