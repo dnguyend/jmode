@@ -238,7 +238,7 @@ class ParametrizedFactorODEBasicTest(ParametrizedODE):
         n, p = man.shape
         super().__init__(man, static_pars)
         self.btpars = jnp.array([static_pars[0], static_pars[1]])
-        self.x_base_0 = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
+        self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def bt(self, t):
         return self.btpars[1]*t + self.btpars[0]
@@ -258,7 +258,7 @@ class ParametrizedFactorODEBasicTest(ParametrizedODE):
         """ initial point
         """        
         _, _, a_x = self._split_alpha(alp)
-        return self.man.approx_nearest(self.x_base_0 + a_x)
+        return self.man.approx_nearest(self.x_0_base + a_x)
 
     def inner(self, t, x, alp, xi, eta):
         """ Inner product
@@ -297,14 +297,14 @@ class ParametrizedFactorODEBasicTest(ParametrizedODE):
         _, _, a_x = self._split_alpha(alp)
         _, _, da_x = self._split_alpha(dalp)
 
-        ret = self.man.d_approx_nearest(self.x_base_0 + a_x, da_x)
+        ret = self.man.d_approx_nearest(self.x_0_base + a_x, da_x)
         return ret
 
     def da_x_0_T(self, alp, b):
         n, p = self.man.shape
         _, _, a_x = self._split_alpha(alp)
 
-        q = self.x_base_0 + a_x
+        q = self.x_0_base + a_x
         ei, ev = jla.eigh(q.T@q)
         c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
         
