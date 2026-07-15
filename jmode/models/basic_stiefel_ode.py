@@ -9,181 +9,9 @@ from jax import Array
 
 
 from jmode.utils.utils import (grand, sym2, sym, asym)
+from jmode.manifolds.stiefel import Stiefel
 
-from jmode.manifolds.parametrized_ode import (
-    ParametrizedODE)
-
-
-class Stiefel():
-    def __init__(self, n, p, alpha):
-        """ a batch metric        
-        """
-        # dfunc, cfunc, d_dfunc, d_cfunc, x_dfunc, x_cfunc, pm = params
-        self.shape = (n, p)
-        self.dim = (n-p)*p + (p*(p-1))//2
-        self.alpha = alpha
-
-    @partial(jax.jit, static_argnums=(0,))
-    def name(self):
-        return f"Stiefel({self.shape})"
-
-    def aff_proj(self, x, omg):
-        """ simple (grassmann projection)
-        """
-        return omg - x@sym(x.T@omg)
-
-    @partial(jax.jit, static_argnums=(0,))
-    def inner(self, x, a, b):
-        al = self.alpha
-        return al[0]*jnp.sum(a*b) + (al[1]-al[0])*jnp.sum((x.T@a)*(x.T@b))
-
-    @partial(jax.jit, static_argnums=(0,))
-    def proj(self, x, omg):
-        return self.aff_proj(x, omg)
-
-    @partial(jax.jit, static_argnums=(0,))
-    def n_func(self, y, a):
-        return 0.5*y@a
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def n_func_adj(self, y, pp):
-        return 0.5*sym(y.T@pp)
-
-    def constraint(self, y):        
-        return y.T@y - jnp.eye(y.shape[1])
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def d_constraint(self, y, xi):
-        return sym2(y.T@xi)
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_constraint_adj(self, y, a):
-        return 2*y@a
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_n_func(self, y, a, xi):
-        return 0.5*xi@a
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def d_n_func_adj(self, y, mu, pp):
-        return 0.5*pp@mu
-
-    @partial(jax.jit, static_argnums=(0,))
-    def kpp_inv_adj(self, y, mu, dy, dmu):
-        n, p = self.shape
-        # y = ymu[:n, :]
-        # mu = ymu[n:, :]
-        # dy, dmu = dymu
-
-        rm = dmu + self.n_func_adj(y, dy)        
-        ry =  dy  - self.d_constraint_adj(y, rm)
-        
-        return ry, rm
-    
-    @partial(jax.jit, static_argnums=(0,))    
-    def hess_constraint(self, y, omg, xi):
-        return sym2(xi.T@omg)
-    
-    @partial(jax.jit, static_argnums=(0,))
-    def proj_inv_g(self, x, omg):
-        """ Metric compatible projection
-        """
-        al = self.alpha
-        igomg = 1/al[0]*omg + (1/al[1]-1/al[0])*x@(x.T@omg)
-        return igomg - x@sym(x.T@igomg)
-
-    @partial(jax.jit, static_argnums=(0,))
-    def gamma(self, x, xi, eta):
-        """Christoffel function
-        """
-        def grass_proj(omg):
-            return omg - x@(x.T@omg)
-
-        al = self.alpha
-        return x@sym(xi.T@eta) \
-            + (al[0] - al[1])/al[0]*grass_proj(xi@(eta.T@x) + eta@(xi.T@x))
-
-    def hess_vec(
-        self,
-        egrad:  Callable[[Array], Array],
-        ehess:  Callable[[Array, Array], Array],
-        X:      Array,
-        rgrad:  Array,
-        eta:    Array,
-    ) -> Array:
-        """
-        Riemannian Hessian–vector product  Hess f(X)[eta].
-        ehess should be the Euclidean Hessian-vector product.
-        """
-        return self.proj(X, ehess(X, eta) + self.gamma(X, eta, rgrad))
-
-    def retract(self, x, v):
-        """ second order retraction, but simple
-        """
-        x1 = x + v - 0.5* self.proj(x, self.gamma(x, v, v))
-        ei, ev = jla.eigh(x1.T@x1)
-        return x1@ev@((1/jnp.sqrt(ei))[:, None]*ev.T)
-
-    def aff_proj_T(self, x, omg):
-        """ adjoint of proj simple
-        """
-        return self.aff_proj(x, omg)
-
-    def d_aff_proj(self, x, dx, omg):
-        """ simple (round sphere projection)
-        """
-        return - dx@sym(x.T@omg) - x@sym(dx.T@omg)
-
-    def d_aff_proj_T(self, x, dx, omg):
-        """ simple (round sphere projection)
-        """
-        return - dx@sym(x.T@omg) - x@sym(dx.T@omg)
-
-    def x_aff_proj(self, x, omg, pp):
-        return - pp@sym(x.T@omg) - omg@sym(x.T@pp)
-    
-    def rand_point(self, key):
-        pnt, key = grand(key, (self.shape[0], self.shape[1]))
-        return self.approx_nearest(pnt), key
-
-    def rand_vec(self, key, x):
-        vec, key = grand(key, x.shape)
-        return self.aff_proj(x, vec), key
-
-    @partial(jax.jit, static_argnums=(0,))
-    def approx_nearest(self, q):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        ei, ev = jla.eigh(q.T@q)
-        return ((q@ev)*(ei**(-.5))[None, :])@ev.T
-
-    def cotangent_approx_nearest(self, x, p, dq, dp):
-        x_new = self.approx_nearest(x+dq)
-        p_new = self.aff_proj_T(x_new, p+dp)
-        return x_new, p_new
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_approx_nearest(self, q, dq):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        ei, ev = jla.eigh(q.T@q)
-        x_i = ((q@ev)*(ei**(-.5))[None, :])@ev.T
-        a = ((1/ei)[:, None]*((ev.T@(dq.T@q + q.T@dq)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        dx_i = ((dq@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@a)@ev.T
-        return x_i, dx_i
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_approx_nearest_T(self, q, dq):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        ei, ev = jla.eigh(q.T@q)
-        x_i = ((q@ev)*(ei**(-.5))[None, :])@ev.T
-        a = ((1/ei)[:, None]*((ev.T@(dq.T@q + q.T@dq)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        dx_i = ((dq@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@a)@ev.T
-        return x_i, dx_i
+from .parametrized_ode import ParametrizedODE
 
 
 class ParametrizedStiefelODEBasicTest(ParametrizedODE):
@@ -195,13 +23,13 @@ class ParametrizedStiefelODEBasicTest(ParametrizedODE):
         n, p = man.shape
         super().__init__(man, static_pars)
         self.btpars = jnp.array([static_pars[0], static_pars[1]])
-        self.x_base_0 = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
+        self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def bt(self, t):
         return self.btpars[1]*t + self.btpars[0]
 
     def name(self):
-        return "ParametrizedSphereSDEBasic"
+        return "ParametrizedStiefelODEBasicTest"
 
     def _split_alpha(self, alp):
         n, p = self.man.shape
@@ -215,7 +43,7 @@ class ParametrizedStiefelODEBasicTest(ParametrizedODE):
         """ initial point
         """        
         _, _, a_x = self._split_alpha(alp)
-        return self.man.approx_nearest(self.x_base_0 + a_x)
+        return self.man.approx_nearest(self.x_0_base + a_x)
 
     def inner(self, t, x, alp, xi, eta):
         """ Inner product
@@ -254,14 +82,14 @@ class ParametrizedStiefelODEBasicTest(ParametrizedODE):
         _, _, a_x = self._split_alpha(alp)
         _, _, da_x = self._split_alpha(dalp)
 
-        ret = self.man.d_approx_nearest(self.x_base_0 + a_x, da_x)
+        ret = self.man.d_approx_nearest(self.x_0_base + a_x, da_x)
         return ret
 
     def da_x_0_T(self, alp, b):
         n, p = self.man.shape
         _, _, a_x = self._split_alpha(alp)
 
-        q = self.x_base_0 + a_x
+        q = self.x_0_base + a_x
         ei, ev = jla.eigh(q.T@q)
         c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
         
@@ -343,7 +171,7 @@ class ParametrizedStiefelODEBasicTest(ParametrizedODE):
             ay_CpTNTamu = ay - mnf.d_constraint_adj(
                 y, amu + mnf.n_func_adj(y, ay))
             
-            ay = ry + mnf.d_n_func_adj(y, mu, ay_CpTNTamu) \
+            ay = ry + mnf.d_n_func_adj(y, ay_CpTNTamu, mu) \
                 + h*self.Kx1_adjoint(t, h, y0, y, alp, ay_CpTNTamu)
             return ay, amu, i + 1
 
@@ -368,7 +196,7 @@ class ParametrizedStiefelODEBasicTest(ParametrizedODE):
         diff = y - mnf.n_func(y, mu) - y0 - h*self.K(t, h, y0, y, alp)
         diff1 = mnf.constraint(y)
 
-        d_diff = dy - mnf.d_n_func(y, mu, dy) - mnf.n_func(y, dmu) \
+        d_diff = dy - mnf.d_n_func(y, dy, mu) - mnf.n_func(y, dmu) \
             - h*self.Kx1(t, h, y0, y, alp, dy)
         d_diff1 = mnf.d_constraint(y, dy)
         

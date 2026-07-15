@@ -5,80 +5,10 @@ import jax
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
 
-from malliavin.utils.utils import (grand)
+from jmode.utils.utils import (grand)
 
-from malliavin.manifolds.parametrized_ode import (
+from jmode.manifolds.parametrized_ode import (
     ParametrizedODE)
-
-
-class FullMatrix():
-    def __init__(self, n, p):
-        """ a batch metric        
-        """
-        # dfunc, cfunc, d_dfunc, d_cfunc, x_dfunc, x_cfunc, pm = params
-        self.shape = (n, p)
-        self.dim = n*p
-
-    @partial(jax.jit, static_argnums=(0,))
-    def name(self):
-        return f"FullMatrix({self.shape})"
-
-    @partial(jax.jit, static_argnums=(0,))
-    def aff_proj(self, x, omg):
-        """ affine projection
-        """
-        return omg
-
-    @partial(jax.jit, static_argnums=(0,))
-    def aff_proj_T(self, x, omg):
-        """ adjoint of aff_proj
-        """
-        return omg
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_aff_proj(self, x, dx, omg):
-        """ derivative of aff_proj
-        """
-        return jnp.zeros_like(omg)
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def d_aff_proj_T(self, x, dx, omg):
-        """ transpose of aff_proj
-        """
-        return jnp.zeros_like(omg)
-
-    def x_aff_proj(self, x, omg, pp):
-        return jnp.zeros_like(omg)
-    
-    def rand_point(self, key):
-        return grand(key, (self.shape[0], self.shape[1]))
-
-    def rand_vec(self, key, x):
-        return grand(key, (self.shape[0], self.shape[1]))
-    
-    @partial(jax.jit, static_argnums=(0,))
-    def approx_nearest(self, q):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        return q
-
-    def cotangent_approx_nearest(self, x, p, dq, dp):
-        return x+dq, p+dp
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_approx_nearest(self, q, dq):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        return q, dq
-
-    @partial(jax.jit, static_argnums=(0,))
-    def d_approx_nearest_T(self, q, dq):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        return q, dq
 
 
 class ParametrizedFullMatrixODEBasic(ParametrizedODE):
@@ -89,11 +19,7 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
     def __init__(self, man, static_pars):
         n, p = man.shape
         super().__init__(man, static_pars)
-        self.btpars = jnp.array([static_pars[0], static_pars[1]])
-        self.x_base_0 = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
-
-    def bt(self, t):
-        return self.btpars[1]*t + self.btpars[0]
+        self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def name(self):
         return "ParametrizedFullMatrixSDEBasic"
@@ -110,7 +36,7 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
         """ initial point
         """        
         _, _, a_x = self._split_alpha(alp)
-        return self.man.approx_nearest(self.x_base_0 + a_x)
+        return self.man.approx_nearest(self.x_0_base + a_x)
 
     def inner(self, t, x, alp, xi, eta):
         """ Inner product
@@ -149,7 +75,7 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
         _, _, a_x = self._split_alpha(alp)
         _, _, da_x = self._split_alpha(dalp)
 
-        return self.x_base_0 + a_x, da_x
+        return self.x_0_base + a_x, da_x
 
     def da_x_0_T(self, alp, b):
         n, p = self.man.shape
