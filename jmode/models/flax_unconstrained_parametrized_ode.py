@@ -64,28 +64,28 @@ class NeuralUnconstrainedODE(UnconstrainedParametrizedODE):
                                         nnx.state(eg_path_a)))
                 path_sum += f_path*h
 
-                a_hat = self.solve_F_ymu_adjoint(
-                    t, h, y0, y, alp, n_inner,
-                    a_i + eg_path_x*h)
-                a_i = a_hat + h*abi.Kx0_adjoint(t-h, h, y0, y, alp, a_hat)
+                a_hat = self.solve_F_ymu_adj(
+                    t, h, y0, y, alp,
+                    a_i + eg_path_x*h, n_inner)
+                a_i = a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat)
                 # g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
                 nnx.update(g_phi_a,
                            jax.tree.map(lambda p, g: p+h*g,
                                         nnx.state(g_phi_a),
                                         nnx.state(
-                                            abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
+                                            abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
                                         )))
 
             else:
-                a_hat = self.solve_F_ymu_adjoint(
-                    t, h, y0, y, alp, n_inner, a_i)
-                a_i = a_hat + h*abi.Kx0_adjoint(t-h, h, y0, y, alp, a_hat)
+                a_hat = self.solve_F_ymu_adj(
+                    t, h, y0, y, alp, a_i, n_inner)
+                a_i = a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat)
                 # g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
                 nnx.update(g_phi_a,
                            jax.tree.map(lambda p, g: p+h*g,
                                         nnx.state(g_phi_a),
                                         nnx.state(
-                                            abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
+                                            abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
                                         )))
 
             y = y0.copy()

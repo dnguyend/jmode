@@ -2,80 +2,84 @@
 We propose a simple metric which is position dependent
 but Levi-Civita connection and projection are easy to compute
 """
-from functools import partial
-
-import jax
-from jax import grad, jvp
+from typing import Type, Callable, Any
+from jax import jit, jvp, vjp, lax, Array
 
 import jax.numpy as jnp
+from ..manifolds.global_manifold import GlobalManifold
+
+
+type Numeric = float | Array
 
 
 class ParametrizedODE():
     """Parametrized SDE on a manifold.
+    man must be of type global_manifold
     """
-    def __init__(self, man, ambient_integrator_class, static_pars):
+    def __init__(self, man: GlobalManifold,
+                 ambient_integrator_class: Type,
+                 static_pars: list) -> None:
         self.man = man
         self.ambient_integrator = ambient_integrator_class(self)
         self.static_pars = static_pars
 
-    def name(self):
+    def name(self) -> str:
         """ name of the manifold.
         """
         raise NotImplementedError
 
-    def x_0(self, alph):
+    def x_0(self, alph: Array) -> Array:
         """ initial point
         """
         raise NotImplementedError
 
-    def inner(self, t, x, alp, xi, eta):
-        """ Need for Malliavin derivatives
-        """
+    def vector_field(self, t: Numeric, x: Array, alp: Array) -> Array:
         raise NotImplementedError
 
-    def vector_field(self, t, x, alp):
-        raise NotImplementedError
-
-    def da_x_0(self, alp, dalp):
+    @jit(static_argnums=(0,))
+    def da_x_0(self, alp: Array, dalp: Array) -> tuple[Array, Array]:
         return jvp(self.x_0, (alp,), (dalp,))
 
-    def da_x_0_T(self, alp, b):
-        return grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
+    @jit(static_argnums=(0,))
+    def da_x_0_T(self, alp: Array, b: Array) -> Array:
+        # return grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
+        return vjp(self.x_0, alp)[1](b)[0]
 
-    def dxa_vector_field(self, t, x, alp, dx, dalp):
+    @jit(static_argnums=(0,))
+    def dxa_vector_field(self, t: Numeric, x: Array, alp: Array,
+                         dx: Array, dalp: Array) -> tuple[Array, Array, Array]:
         return *jvp(lambda x: self.vector_field(t, x, alp), (x,), (dx,)), \
             jvp(lambda alp: self.vector_field(t, x, alp), (alp,), (dalp,))[1]
 
-    def da_vector_field_adjoint(self, t, x, alp, a):
-        """
-        return self.vector_field(t, x, alp), \
-            grad(lambda x: self.man.inner_ambient(
-                self.vector_field(t, x, alp), a))(x), \
-            grad(lambda alp: self.man.inner_ambient(
-                self.vector_field(t, x, alp), a))(alp)
-        """
-        return grad(lambda alp: self.man.inner_ambient(
-            self.vector_field(t, x, alp), a))(alp)
+    @jit(static_argnums=(0,))
+    def da_vector_field_adj(self, t: Numeric, x: Array,
+                            alp: Array, pp: Array) -> Array:
+        # return grad(lambda alp: self.man.inner_ambient(
+        #    self.vector_field(t, x, alp), a))(alp)
+        return vjp(lambda alp: self.vector_field(t, x, alp), alp)[1](pp)[0]
 
-    @partial(jax.jit, static_argnums=(0,))
-    def partial_x_vector_field_adjoint(self, t, x, alp, pp):
+    @jit(static_argnums=(0,))
+    def partial_x_vector_field_adj(
+            self, t: Numeric, x: Array, alp: Array, pp: Array) -> Array:
         """
         """
-        return grad(lambda x: self.man.inner_ambient(
-            self.vector_field(t, x, alp), pp))(x)
+        # return grad(lambda x: self.man.inner_ambient(
+        #    self.vector_field(t, x, alp), pp))(x)
+        return vjp(lambda x: self.vector_field(t, x, alp), x)[1](pp)[0]
 
     def retractive_euler(self,
-                         alp,
-                         dalp,
-                         path_pay_off,
-                         final_pay_off,
-                         params):
+                         alp: Array,
+                         dalp: Array,
+                         path_pay_off: Callable[[Numeric, Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]] | None,
+                         final_pay_off: Callable[[Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]],
+                         params: list) -> tuple[Numeric, Numeric, Array, Numeric, Numeric, Numeric, Numeric, Numeric]:
         """ Euler method with a retraction
+        global_manifold need an approx_nearest and derivative
         """
         t_final, n_div = params
 
-        path_sum = 0
-        d_path_sum = 0
+        path_sum = jnp.array(0.)
+        d_path_sum = jnp.array(0.)
         x_i, dx_i = self.da_x_0(alp, dalp)
 
         h = t_final/n_div
@@ -99,15 +103,16 @@ class ParametrizedODE():
         return path_sum, fpay, x_i, path_sum + fpay, dx_fpay, dalp_fpay, \
             d_path_sum, dx_fpay + dalp_fpay + d_path_sum
 
-    def initialize_mu(self):
-        raise NotImplementedError
+    def initialize_mu(self) -> Array:
+        return self.man.zeros_coshape()
 
-    @jax.jit(static_argnums=(0,))
-    def forward_step(self, t, h, y0, y, mu, alp, n_iters):
+    @jit(static_argnums=(0,))
+    def forward_step(self, t: Numeric, h: Numeric, y0: Array,
+                     y: Array, mu: Array, alp: Array, n_iters: int) -> tuple[Array, Array]:
         man = self.man
         abi = self.ambient_integrator
 
-        def body_fn(_, carry):
+        def body_fn(_: Any, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             y, mu = carry
             diff = y - man.n_func(y, mu) - y0 - h * abi.K(t, h, y0, y, alp)
             diff1 = man.constraint(y)
@@ -115,15 +120,17 @@ class ParametrizedODE():
             dy = -diff + man.n_func(y, dmu)
             return y + dy, mu + dmu
 
-        y, mu = jax.lax.fori_loop(0, n_iters, body_fn, (y, mu))
+        y, mu = lax.fori_loop(0, n_iters, body_fn, (y, mu))
         return y, mu
 
-    @jax.jit(static_argnums=(0,))
-    def backward_step(self, tf, h, y0, y, mu, alp, n_iters):
+    @jit(static_argnums=(0,))
+    def backward_step(
+            self, tf: Numeric, h: Numeric, y0: Array, y: Array,
+            mu: Array, alp: Array, n_iters: int) -> tuple[Array, Array]:
         man = self.man
         abi = self.ambient_integrator
 
-        def body_fn(_, carry):
+        def body_fn(_: Any, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             y0, mu = carry
             diff = y0 + h * abi.K(tf - h, h, y0, y, alp) \
                 - y + man.n_func(y, mu)
@@ -132,13 +139,17 @@ class ParametrizedODE():
             dy0 = -diff - man.n_func(y0, dmu)
             return y0 + dy0, mu + dmu
 
-        y0, mu = jax.lax.fori_loop(0, n_iters, body_fn, (y0, mu))
+        y0, mu = lax.fori_loop(0, n_iters, body_fn, (y0, mu))
         return y0, mu
 
-    def adjoint_gradient(self, alp,
-                         fg_path_pay_off,
-                         fg_final_pay_off,
-                         params):
+    def adjoint_gradient(self, alp: Array,
+                         fg_path_pay_off: Callable[[Numeric, Array, Array],
+                                                   tuple[Numeric, Array, Array]] | None,
+                         fg_final_pay_off: Callable[[Numeric, Array, Array],
+                                                    tuple[Numeric, Array, Array]],
+                         params: tuple[Numeric, Numeric, int, int]) -> \
+            tuple[Array, Array, Numeric, Numeric, Numeric, Array,
+                  Array, Array, Array, Array]:
         abi = self.ambient_integrator
         man = self.man
         t0, t_final, n_div, n_inner = params
@@ -155,12 +166,13 @@ class ParametrizedODE():
 
         f_final, egf_x, egf_alp0 = fg_final_pay_off(t, y, alp)
         a_i = egf_x
-        path_sum = 0
+        y_final = y[...]
+        path_sum: Numeric = jnp.array(0.)
         g_path_sum_a = jnp.zeros_like(alp)
-        g_phi_a = 0
+        g_phi_a = jnp.zeros_like(alp)
 
         for i in range(n_div):
-            y0, mu0 = self.backward_step(t, h, y0, y, mu, alp, n_inner)
+            y0, mu = self.backward_step(t, h, y0, y, mu, alp, n_inner)
 
             if fg_path_pay_off:
                 # _, _, gvfa = self.dxa_vector_field_adjoint(t, y, alp, a_i)
@@ -170,32 +182,35 @@ class ParametrizedODE():
 
                 # g_path_sum_x += eg_path_x*h
                 # a_i = a_i+ eg_path_x*h
-                a_hat = self.solve_F_ymu_adjoint(
-                    t, h, y0, y, mu, alp, n_inner,
-                    a_i + eg_path_x*h, jnp.zeros_like(mu))[0]
-                a_i = man.aff_proj_T(y0, a_hat + h*abi.Kx0_adjoint(t-h, h, y0, y, alp, a_hat))
-                g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
+                a_hat = self.solve_F_ymu_adj(
+                    t, h, y0, y, mu, alp,
+                    a_i + eg_path_x*h, jnp.zeros_like(mu), n_inner)[0]
+                a_i = man.aff_proj_T(y0, a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat))
+                g_phi_a += h*abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
             else:
-                a_hat = self.solve_F_ymu_adjoint(
-                    t, h, y0, y, mu, alp, n_inner,
-                    a_i, jnp.zeros_like(mu))[0]
+                a_hat = self.solve_F_ymu_adj(
+                    t, h, y0, y, mu, alp,
+                    a_i, jnp.zeros_like(mu), n_inner)[0]
                 a_i = man.aff_proj_T(
                     y0,
                     a_hat
-                    + h*abi.Kx0_adjoint(t-h, h, y0, y, alp, a_hat))
-                g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
+                    + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat))
+                g_phi_a += h*abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
 
             y = y0.copy()
-            mu = mu0.copy()
+            # mu = mu0.copy()
             t -= h
         egf_alp_tot = egf_alp0 + g_path_sum_a + g_phi_a + self.da_x_0_T(alp, a_i)
-        return y, a_i, f_final, path_sum, f_final+path_sum, egf_alp0, \
+        return y, y_final, f_final, path_sum, f_final+path_sum, egf_alp0, \
             g_path_sum_a, g_phi_a, self.da_x_0_T(alp, a_i), egf_alp_tot
 
-    def integrate(self, alp,
-                  fg_path_pay_off,
-                  fg_final_pay_off,
-                  params):
+    def integrate(self, alp: Array,
+                  fg_path_pay_off: Callable[[Numeric, Array, Array],
+                                            tuple[Numeric, Array, Array]] | None,
+                  fg_final_pay_off: Callable[[Numeric, Array, Array],
+                                             tuple[Numeric, Array, Array]],
+                  params: tuple[Numeric, Numeric, int, int]) ->\
+            tuple[Array, Numeric, Numeric, Numeric]:
         # version with no fg_path_pay_off
         t0, t_final, n_div, n_inner = params
         h = t_final / n_div
@@ -204,7 +219,7 @@ class ParametrizedODE():
         mu = self.initialize_mu()
 
         t = t0
-        path_sum = 0
+        path_sum: Numeric = 0.
 
         for _ in range(n_div):
             y, mu = self.forward_step(t, h, y0, y, mu, alp, n_inner)
@@ -218,34 +233,41 @@ class ParametrizedODE():
         f_final, _, _ = fg_final_pay_off(t, y, alp)
         return y, f_final, path_sum, f_final+path_sum
 
-    @partial(jax.jit, static_argnums=(0,))
-    def solve_kpp_inv_F_ymu_adjoint(self, t, h, y0, y, mu, alp, n_inner, ry, rmu):
+    @jit(static_argnums=(0,))
+    def solve_kpp_inv_F_ymu_adj(
+            self, t: Numeric, h: Numeric,
+            y0: Array, y: Array, mu: Array,
+            alp: Array, ry: Array, rmu: Array, n_inner: int) \
+            -> tuple[Array, Array]:
         mnf = self.man
         abi = self.ambient_integrator
 
         ay = ry.copy()
         amu = rmu.copy()
 
-        def cond_fn(carry):
+        def cond_fn(carry: tuple[Any, Any, int]) -> bool:
             _, _, i = carry
             return i < n_inner
 
-        def body_fn(carry):
+        def body_fn(carry: tuple[Array, Array, int]) -> tuple[Array, Array, int]:
             ay, amu, i = carry
             amu = rmu
             ay_CpTNTamu = ay - mnf.d_constraint_adj(
                 y, amu + mnf.n_func_adj(y, ay))
 
-            ay = ry + mnf.d_n_func_adj(y, ay_CpTNTamu, mu) \
-                + h*abi.Kx1_adjoint(t, h, y0, y, alp, ay_CpTNTamu)
+            ay = ry + mnf.x_n_func(y, ay_CpTNTamu, mu) \
+                + h*abi.Kx1_adj(t, h, y0, y, alp, ay_CpTNTamu)
             return ay, amu, i + 1
 
-        ay, amu, _ = jax.lax.while_loop(cond_fn, body_fn, (ay, amu, 0))
+        ay, amu, _ = lax.while_loop(cond_fn, body_fn, (ay, amu, 0))
 
         return ay, amu
 
-    @partial(jax.jit, static_argnums=(0,))
-    def F_ymu(self, t, h, y0, y, mu, alp, n_inner, dy, dmu):
+    @jit(static_argnums=(0,))
+    def F_ymu(self, t: Numeric, h: Numeric,
+              y0: Array, y: Array,
+              mu: Array, alp: Array,
+              dy: Array, dmu: Array) -> tuple[list[Array], list[Array]]:
         """ directional derivative of ymu in direction dymu. F_ymu in the paper
         True value y of forward_step is given
         """
@@ -262,10 +284,14 @@ class ParametrizedODE():
 
         return [diff, diff1], [d_diff, d_diff1]
 
-    @partial(jax.jit, static_argnums=(0,))
-    def solve_F_ymu_adjoint(self, tf, h, y0, y, mu, alp, n_inner, ry, rmu):
+    @jit(static_argnums=(0,))
+    def solve_F_ymu_adj(
+            self, tf: Numeric, h: Numeric,
+            y0: Array, y: Array, mu: Array,
+            alp: Array, ry: Array, rmu: Array,
+            n_inner: int) -> tuple[Array, Array]:
         """
         """
         return self.man.kpp_inv_adj(
             y, mu,
-            *self.solve_kpp_inv_F_ymu_adjoint(tf-h, h, y0, y, mu, alp, n_inner, ry, rmu))
+            *self.solve_kpp_inv_F_ymu_adj(tf-h, h, y0, y, mu, alp, ry, rmu, n_inner))

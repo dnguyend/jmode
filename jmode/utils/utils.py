@@ -4,7 +4,7 @@
 """
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-from jax import random, jit
+from jax import random, jit, lax
 
 
 def pos(x):
@@ -352,3 +352,79 @@ def tasym(a):
     return 0.5*(a - jnp.einsum('ijk->jik', a))
 
 
+@jit
+def cyclic_solve(diag_off, rhs):
+    """
+    Solve a symmetric cyclic tridiagonal system.
+
+    A =
+        [d0   a0   0   ...  c ]
+        [a0   d1   a1  ...  0 ]
+        [0    a1   d2  ...  0 ]
+        [...             ...   ]
+        [c    0    0   ... a[n-2]]
+
+    diag : (n,)
+    off  : (n,)
+        off[:-1] = ordinary off-diagonal
+        off[-1]  = cyclic corner c
+
+    rhs : (n,)
+
+    Returns:
+        x satisfying A @ x = rhs
+    """
+    n = diag_off.shape[0]
+    c = diag_off[-1, 1]
+
+    # Sherman-Morrison parameter
+    gamma = -diag_off[0, 0]
+
+    # Diagonal of ordinary tridiagonal T
+    tdiag = diag_off[:, 0].at[0].add(-gamma)
+    tdiag = tdiag.at[-1].add(-c * c / gamma)
+
+    # Lower and upper diagonals of T
+    dl = jnp.zeros(n).at[1:].set(diag_off[:-1, 1])
+    du = jnp.zeros(n).at[:-1].set(diag_off[:-1, 1])
+
+    # u = gamma*e0 + c*e_{n-1}
+    u = jnp.zeros(n).at[0].set(gamma).at[-1].set(c)
+
+    # v = e0 + (c/gamma)*e_{n-1}
+    v = jnp.zeros(n).at[0].set(1.0).at[-1].set(c / gamma)
+
+    # Solve T y = rhs
+    #       T z = u
+    # simultaneously.
+    # B = jnp.stack((rhs, u), axis=1)
+
+    Y = lax.linalg.tridiagonal_solve(
+        dl,
+        tdiag,
+        du,
+        jnp.stack((rhs, u), axis=1),
+    )
+
+    y = Y[:, 0]
+    z = Y[:, 1]
+
+    # Sherman-Morrison correction
+    return y - z * v.dot(y) / (1.0 + v.dot(z))
+
+
+@jit
+def expmv_antisymmetric_thin(U, s, Vh, t, X):
+    """ this works for a thin matrix,
+    thus U.T@U = I_{n-p} but U.T@U is not.
+    """
+    # np = Vh.shape[1]   # 50
+    p = Vh.shape[1]
+    Vha = Vh @ X[:p, :]
+    Uhb = U.T @ X[p:, :]
+
+    cs = jnp.cos(t*s)
+    ss = jnp.sin(t*s)
+
+    return jnp.concatenate([X[:p, :] - Vh.T@Vha + Vh.T@(cs[:, None]*Vha - ss[:, None]*Uhb),
+                            X[p:, :] - U@Uhb + U@(ss[:, None]*Vha + cs[:, None]*Uhb)])

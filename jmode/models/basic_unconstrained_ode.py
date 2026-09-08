@@ -1,17 +1,14 @@
-from functools import partial
+from typing import Type
 
 
-import jax
+from jax import jit, Array
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
 
-from jmode.utils.utils import (grand)
-
-from jmode.manifolds.parametrized_ode import (
-    ParametrizedODE)
+from jmode.manifolds.parametrized_ode import UnconstrainedParametrizedODE
 
 
-class ParametrizedFullMatrixODEBasic(ParametrizedODE):
+class ParametrizedFullMatrixODEBasic(UnconstrainedParametrizedODE):
     """
     simplest form:
     a base density A x
@@ -34,14 +31,9 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
 
     def x_0(self, alp):
         """ initial point
-        """        
-        _, _, a_x = self._split_alpha(alp)
-        return self.man.approx_nearest(self.x_0_base + a_x)
-
-    def inner(self, t, x, alp, xi, eta):
-        """ Inner product
         """
-        return 1/self.bt(t)*jnp.sum(xi*eta, axis=(0, 1))
+        _, _, a_x = self._split_alpha(alp)
+        return self.x_0_base + a_x
 
     def _apply_alpha(self, t, x, a_drift_0, a_drift_1):
         n, p = self.man.shape
@@ -69,7 +61,7 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
 
     def vector_field(self, t, x, alp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
-        return self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
+        return self._apply_alpha(t, x, a_drift_0, a_drift_1)
 
     def da_x_0(self, alp, dalp):
         _, _, a_x = self._split_alpha(alp)
@@ -87,36 +79,17 @@ class ParametrizedFullMatrixODEBasic(ParametrizedODE):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         da_drift_0, da_drift_1, da_x = self._split_alpha(dalp)
         # (a_drift_0 + t*a_drift_1)[:, None]*x
-        val = self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
-        dvfx = self.man.d_aff_proj(x, dx, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
-            + self.man.aff_proj(x, self._apply_alpha(t, dx, a_drift_0, a_drift_1))
+        val = self._apply_alpha(t, x, a_drift_0, a_drift_1)
+        dvfx = self._apply_alpha(t, dx, a_drift_0, a_drift_1)
 
-        dvfa = self.man.aff_proj(x, self._apply_alpha(t, x, da_drift_0, da_drift_1))
+        dvfa = self._apply_alpha(t, x, da_drift_0, da_drift_1)
         return val, dvfx, dvfa
 
-    def dxa_vector_field_adjoint(self, t, x, alp, pp):
+    def da_vector_field_adjoint(self, t, x, alp, pp):
+        # a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
+
+        return self._apply_alpha_T_da(t, x, pp)
+
+    def partial_x_vector_field_adjoint(self, t, x, alp, pp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
-        val = self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
-        gradx = self.man.x_aff_proj(x, pp, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
-            + self._apply_alpha_T_dx(t, self.man.aff_proj(x, pp), a_drift_0, a_drift_1)
-
-        grada = self._apply_alpha_T_da(t, x, self.man.aff_proj_T(x, pp))
-
-        return val, self.man.aff_proj_T(x, gradx), grada
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def initialize_mu(self):
-        p = self.man.shape[1]
-        return jnp.zeros((p, p))
-
-    # @partial(jax.jit, static_argnums=(0,))
-    def symmetric_step(self, y0, y, mu, t, alp, h, n_inner):
-        for _ in jnp.arange(n_inner):
-            diff = y0 + 0.5*h*(self.vector_field(t+h/2, y0, alp)
-                               + self.vector_field(t+h/2, y, alp)) \
-                               - y
-
-            y += diff
-        return y, mu
-
-    
+        return self._apply_alpha_T_dx(t, pp, a_drift_0, a_drift_1)
