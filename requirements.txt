@@ -1,0 +1,7 @@
+flax==0.12.7
+ipython==9.15.0
+jax==0.10.2
+jaxopt==0.8.5
+matplotlib==3.11.1
+numpy==2.5.3
+optax==0.2.8
