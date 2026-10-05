@@ -20,10 +20,8 @@ class DiagHypersurface(GlobalManifold):
         self.dvec = dvec
         self.shape = dvec.shape
         self.p = p
+        self.coshape = (1,)
         self.dim = dvec.shape[0]-1
-
-    def retract(self, x, v):
-        return self.approx_nearest(x + v - 0.5*self.aff_proj(x, self.gamma(x, v, v)))
 
     def name(self):
         return f"DH{self.shape[0]-1}, {self.p}"
@@ -32,7 +30,7 @@ class DiagHypersurface(GlobalManifold):
     def _cfunc(self, x):
         return jnp.sum(self.dvec*x**self.p)
 
-    @jax.jit(static_argnums=(0,))    
+    @jax.jit(static_argnums=(0,))
     def _grad_c(self, x):
         """ gradient of cfunc
         """
@@ -63,29 +61,17 @@ class DiagHypersurface(GlobalManifold):
         return 1/self.p*y.dot(pp)
 
     @jax.jit(static_argnums=(0,))
-    def d_n_func(self, y, a, xi):
+    def d_n_func(self, y, xi, a):
         return 1/self.p*xi*a
 
     @jax.jit(static_argnums=(0,))
-    def x_n_func_adj(self, y, pp, mu):
+    def x_n_func(self, y, pp, mu):
         return 1/self.p*pp*mu
 
     @jax.jit(static_argnums=(0,))
     def d_n_func_adj(self, y, pp, xi):
         return 1/self.p*xi.dot(pp)
 
-    @jax.jit(static_argnums=(0,))
-    def kpp_inv_adj(self, y, mu, dy, dmu):
-        n, p = self.shape
-        # y = ymu[:n, :]
-        # mu = ymu[n:, :]
-        # dy, dmu = dymu
-
-        rm = dmu + self.n_func_adj(y, dy)
-        ry = dy - self.d_constraint_adj(y, rm)
-        
-        return ry, rm
-    
     @jax.jit(static_argnums=(0,))
     def hess_constraint(self, y, omg, a):
         return self.p*(self.p-1)*(self.dvec*y**(self.p-2)*omg)*a
@@ -95,23 +81,23 @@ class DiagHypersurface(GlobalManifold):
         """
         p = self.p
         dvec = self.dvec
-        x, key = grand(key, self.shape)
+        x = self.rand_ambient(key)
         val = self._cfunc(x)
         if p % 2 == 1:
-            return x/jnp.abs(val)**(1/p)*jnp.sign(val), key
+            return x/jnp.abs(val)**(1/p)*jnp.sign(val)
         if val < 0:
             ret = jnp.concatenate(
                 [x[:-1],
                  jnp.array([1/dvec[-1]*(1-jnp.sum(dvec[:-1]*x[:-1]**p))**(1/p)])])
         else:
             ret = x/val**(1/p)
-        return ret, key
+        return ret
 
     def rand_vec(self, key, x):
         """random tangent vector
         """
-        omg, key = grand(key, self.shape)
-        return self.aff_proj(x, omg), key
+        omg = self.rand_ambient(key)
+        return self.aff_proj(x, omg)
 
     def approx_nearest(self, q):
         """ tubular retraction. Need some work
@@ -199,15 +185,15 @@ class TangentDiagHypersurface(GlobalManifold):
     def rand_point(self, key):
         """random point on  manifold
         """
-        x, key = self.base.rand_point(key)
-        v, key = self.base.rand_vec(key, x)
-        return jnp.concatenate([x[:, None], v[:, None]], axis=1), key
+        x = self.base.rand_point(key)
+        v = self.base.rand_vec(key, x)
+        return jnp.concatenate([x[:, None], v[:, None]], axis=1)
 
     def rand_vec(self, key, x):
         """random tangent vector
         """
-        omg, key = grand(key, self.shape)
-        return self.aff_proj(x, omg), key
+        omg = self.rand_ambient(key)
+        return self.aff_proj(x, omg)
 
     @jax.jit(static_argnums=(0,))
     def constraint(self, xv):
@@ -251,7 +237,7 @@ class TangentDiagHypersurface(GlobalManifold):
              base.n_func_adj(x, pxv[:, 1])])
 
     @jax.jit(static_argnums=(0,))
-    def x_n_func_adj(self, xv, pp, mu):
+    def x_n_func(self, xv, pp, mu):
         a, b = mu
         base = self.base
         return jax.grad(
