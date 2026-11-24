@@ -13,6 +13,31 @@ from jax.numpy import zeros
 type Numeric = float | Array
 
 
+def checkpoint_grid(n_steps, r):
+    """Return increasing checkpoint indices, including 0 and N.
+
+    Example: checkpoint_grid(30, 2) -> [0, 6, 13, 19, 24, 28, 30].
+    30 is the terminal endpoint, also stored transiently in the forward pass.
+    """
+    n_steps, r = int(n_steps), int(r)
+    if n_steps < 0 or r < 1:
+        raise ValueError("Need n_steps >= 0 and r >= 1")
+    if n_steps == 0:
+        return [0]
+
+    # Work backwards from the last checkpoint, n-r.
+    if n_steps <= r:
+        return [0, n_steps]
+    c = n_steps - r
+    points = [n_steps, c]
+    j = 2
+    while c > 0:
+        c = max(0, c - (r + j))
+        points.append(c)
+        j += 1
+    return points[::-1]
+
+
 class NeuralManifoldParameters(nnx.Module):
     """ Template class
     """
@@ -40,6 +65,7 @@ class NeuralParametrizedODE():
         self.ambient_integrator = ambient_integrator_class(self)
         self.static_pars = static_pars
         self.x_0_base = static_pars[0]
+        self.tol = 1e-12
 
     def name(self) -> str:
         """ name of the manifold.
@@ -130,14 +156,14 @@ class NeuralParametrizedODE():
         return self.man.zeros_coshape()
 
     @jit(static_argnums=(0,))
-    def forward_step(self, t: Numeric, h: Numeric, y0: Array, y: Array, mu: Array,
-                     alp: NeuralManifoldParameters, n_iters: int) -> tuple[Array, Array]:
+    def older_forward_step(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
+                           alp: NeuralManifoldParameters, n_iters: int) -> tuple[Array, Array]:
         man = self.man
         abi = self.ambient_integrator
 
         def body_fn(_: Any, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             y, mu = carry
-            diff = y - man.n_func(y, mu) - y0 - h * abi.K(t, h, y0, y, alp)
+            diff = y - man.n_func(y, mu) - y0 - (t1-t0) * abi.K(t0, t1-t0, y0, y, alp)
             diff1 = man.constraint(y)
             dmu = man.d_constraint(y, diff) - diff1
             dy = -diff + man.n_func(y, dmu)
@@ -147,7 +173,41 @@ class NeuralParametrizedODE():
         return y, mu
 
     @jit(static_argnums=(0,))
-    def backward_step(self, tf: Numeric, h: Numeric, y0: Array, y: Array,
+    def forward_step(
+            self, t0: Numeric, t1: Numeric,
+            y0: Array, y: Array, mu: Array,
+            alp: NeuralManifoldParameters,
+            n_iters: int
+    ) -> tuple[Array, Array]:
+        man = self.man
+        abi = self.ambient_integrator
+        h = t1 - t0
+
+        def cond_fn(carry):
+            _, _, i, dy_norm = carry
+            return (i < n_iters) & (dy_norm >= self.tol)
+
+        def body_fn(carry):
+            y, mu, i, _ = carry
+
+            diff = y - man.n_func(y, mu) - y0 - h * abi.K(
+                t0, h, y0, y, alp
+            )
+            diff1 = man.constraint(y)
+            dmu = man.d_constraint(y, diff) - diff1
+            dy = -diff + man.n_func(y, dmu)
+
+            return y + dy, mu + dmu, i + 1, jnp.linalg.norm(dy)
+
+        initial = (
+            y, mu, jnp.int32(0),
+            jnp.asarray(jnp.inf, dtype=y.real.dtype),
+        )
+        y, mu, _, _ = lax.while_loop(cond_fn, body_fn, initial)
+        return y, mu
+
+    @jit(static_argnums=(0,))
+    def backward_step(self, t1: Numeric, t0: Numeric, y0: Array, y: Array,
                       mu: Array, alp: NeuralManifoldParameters, n_iters: int) \
             -> tuple[Array, Array]:
         man = self.man
@@ -155,7 +215,7 @@ class NeuralParametrizedODE():
 
         def body_fn(_: Any, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             y0, mu = carry
-            diff = y0 + h * abi.K(tf - h, h, y0, y, alp) \
+            diff = y0 + (t1-t0) * abi.K(t0, t1-t0, y0, y, alp) \
                 - y + man.n_func(y, mu)
             diff1 = man.constraint(y0)
             dmu = -man.d_constraint(y0, diff) + diff1
@@ -165,119 +225,173 @@ class NeuralParametrizedODE():
         y0, mu = lax.fori_loop(0, n_iters, body_fn, (y0, mu))
         return y0, mu
 
+    @jit(static_argnames=("self", "n_inner", "initially_saved"))
+    def forward_segment(
+            self, ts: Array, y0: Array, y: Array,
+            mu: Array, alp: NeuralManifoldParameters,
+            n_inner: int, initially_saved: tuple) \
+            -> dict[int, tuple[Array, Array]]:
+        n_steps = len(ts) - 1
+
+        # Always save the initial and final states
+        indices = sorted((set(initially_saved) | {n_steps}) - {0})
+
+        saved = {0: (y0, mu)}
+
+        def body(i, state):
+            y0, y, mu = state
+
+            y, mu = self.forward_step(
+                ts[i], ts[i+1], y0, y, mu, alp, n_inner
+            )
+
+            return y[...], y, mu
+
+        state = (y0, y, mu)
+        start = 0
+
+        for end in indices:
+            state = lax.fori_loop(start, end, body, state)
+            saved[end] = (state[1], state[2])
+            start = end
+
+        return saved
+
     def adjoint_gradient(self,
                          alp: NeuralManifoldParameters,
                          fg_path_pay_off: Callable[[Numeric, Array, NeuralManifoldParameters],
                                                    tuple[Numeric, Array, NeuralManifoldParameters]] | None,
                          fg_final_pay_off: Callable[[Numeric, Array, NeuralManifoldParameters],
                                                     tuple[Numeric, Array, NeuralManifoldParameters]],
-                         params: list) -> tuple[Array, Array, Numeric, Numeric, Numeric, NeuralManifoldParameters, \
-                                                NeuralManifoldParameters, NeuralManifoldParameters, NeuralManifoldParameters, NeuralManifoldParameters]:
+                         ts: Array, n_inner: int) -> tuple[Array, Array, Numeric, Numeric, Numeric, NeuralManifoldParameters, \
+                                                           NeuralManifoldParameters, NeuralManifoldParameters, NeuralManifoldParameters, NeuralManifoldParameters]:
         abi = self.ambient_integrator
         man = self.man
-        t0, t_final, n_div, n_inner = params
-        h = (t_final - t0) / n_div
         y0 = self.x_0(alp)
-        y = y0.copy()
+        y = y0[...]
         mu = self.initialize_mu()
 
-        t = t0
-        for _ in range(n_div):
-            y, mu = self.forward_step(t, h, y0, y, mu, alp, n_inner)            
-            y0 = y.copy()
-            t += h
+        r = 1
+        n_steps = ts.shape[0]-1
+        cpts = checkpoint_grid(n_steps, 1)
+        initially_saved = tuple(sorted(
+            (set(cpts) | set(range(max(0, n_steps - r), n_steps))) &
+            set(range(1, n_steps+1))))
 
-        f_final, egf_x, egf_alp0 = fg_final_pay_off(t, y, alp)
+        # saved = {0: (y0, mu)}
+        saved = self.forward_segment(
+            ts, y0, y, mu, alp, n_inner, initially_saved)
+        
+        y_final = saved[n_steps][0]
+        f_final, egf_x, egf_alp0 = fg_final_pay_off(ts[-1], y_final, alp)
         a_i = egf_x
-        y_final = y[...]
-        path_sum = 0.
+        
+        path_sum: Numeric = jnp.array(0.)
         g_path_sum_a = tree.map(jnp.zeros_like, alp)
         g_phi_a = tree.map(jnp.zeros_like, alp)
 
-        for i in range(n_div):
-            # y0, mu0 = self.backward_step(t, h, y0, y, mu, alp, n_inner)
-            y0, mu = self.backward_step(t, h, y0, y, mu, alp, n_inner)
-
-            if fg_path_pay_off:
-                # _, _, gvfa = self.dxa_vector_field_adjoint(t, y, alp, a_i)
-                f_path, eg_path_x, eg_path_a = fg_path_pay_off(t, y, alp)
-                # g_path_sum_a += eg_path_a*h
-                nnx.update(g_path_sum_a,
-                           tree.map(lambda p, g: p+h*g,
-                                    nnx.state(g_path_sum_a),
-                                    nnx.state(eg_path_a)))
+        intervals = list(zip(cpts[:-1], cpts[1:]))
+        for block_number, (a, b) in reversed(list(enumerate(intervals))):
+            for j in range(a+1, b):
+                if j not in saved:
+                    saved[j] = self.forward_step(
+                        ts[j-1], ts[j], saved[j-1][0], saved[j-1][0][...], saved[j-1][1], alp, n_inner)
+            
+            for j in range(b-1, a-1, -1):
+                yj, muj = saved[j]
+                yj1, muj1 = saved[j+1]
                 
-                path_sum += f_path*h
+                if fg_path_pay_off:
+                    f_path, eg_path_x, eg_path_a = fg_path_pay_off(ts[j+1], yj1, alp)
+                    hj = ts[j+1] - ts[j]
+                    # g_path_sum_a += eg_path_a*hj
+                    nnx.update(g_path_sum_a,
+                               tree.map(lambda p, g: p+hj*g,
+                                        nnx.state(g_path_sum_a),
+                                        nnx.state(eg_path_a)))
 
-                a_hat = self.solve_F_ymu_adj(
-                    t, h, y0, y, mu, alp,
-                    a_i + eg_path_x*h, jnp.zeros_like(mu), n_inner)[0]
-                a_i = man.aff_proj_T(y0, a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat))
-                # g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
-                nnx.update(g_phi_a,
-                           tree.map(lambda p, g: p+h*g,
-                                    nnx.state(g_phi_a),
-                                    nnx.state(
-                                        abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
-                                    )))
-                
-            else:
-                a_hat = self.solve_F_ymu_adj(
-                    t, h, y0, y, mu, alp,
-                    a_i, jnp.zeros_like(mu), n_inner)[0]
-                a_i = man.aff_proj_T(
-                    y0,
-                    a_hat
-                    + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat))
-                # g_phi_a += h*abi.Kalp_adjoint(t-h, h, y0, y, alp, a_hat)
-                nnx.update(g_phi_a,
-                           tree.map(lambda p, g: p+h*g,
-                                    nnx.state(g_phi_a),
-                                    nnx.state(
-                                        abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
-                                    )))
+                    path_sum += f_path*hj
 
-            y = y0.copy()
-            # mu = mu0.copy()
-            t -= h
-        # egf_alp_tot = egf_alp0 + g_path_sum_a + g_phi_a + self.da_x_0_T(alp, a_i)
-        egf_alp_tot = tree.map(jnp.zeros_like, alp)
-        nnx.update(
-            egf_alp_tot,
-            tree.map(lambda p1, p2, p3, p4: p1+p2+p3+p4,
-                     nnx.state(egf_alp0), nnx.state(g_path_sum_a),
-                     nnx.state(g_phi_a), nnx.state(self.da_x_0_T(alp, a_i))))
+                    # g_path_sum_x += eg_path_x*h
+                    # a_i = a_i+ eg_path_x*h
+                    a_hat = self.solve_F_ymu_adj(
+                        ts[j+1], hj, yj, yj1, muj1, alp,
+                        a_i + eg_path_x*hj, jnp.zeros_like(muj), n_inner)[0]
+                    a_i = man.aff_proj_T(
+                        yj, a_hat
+                        + hj*abi.Kx0_adj(ts[j], hj, yj, yj1, alp, a_hat))
+                    # g_phi_a += hj*abi.Kalp_adj(ts[j-1], hj, yj, yj1, alp, a_hat)
+
+                    nnx.update(g_phi_a,
+                               tree.map(lambda p, g: p+hj*g,
+                                        nnx.state(g_phi_a),
+                                        nnx.state(
+                                            abi.Kalp_adj(ts[j], hj, yj, yj1, alp, a_hat)
+                                        )))
+                    
+                else:
+                    a_hat = self.solve_F_ymu_adj(
+                        ts[j+1], hj, yj, yj1, muj1, alp,
+                        a_i, jnp.zeros_like(muj), n_inner)[0]
+                    a_i = man.aff_proj_T(
+                        yj,
+                        a_hat
+                        + hj*abi.Kx0_adj(ts[j], hj, yj, yj1, alp, a_hat))
+                    # g_phi_a += hj*abi.Kalp_adj(ts[j], hj, yj, yj1, alp, a_hat)
+                    nnx.update(g_phi_a,
+                               tree.map(lambda p, g: p+hj*g,
+                                        nnx.state(g_phi_a),
+                                        nnx.state(
+                                            abi.Kalp_adj(ts[j], hj, yj, yj1, alp, a_hat)
+                                        )))
+
+            y = y0[...]
+            egf_alp_tot = tree.map(jnp.zeros_like, alp)
+            nnx.update(
+                egf_alp_tot,
+                tree.map(lambda p1, p2, p3, p4: p1+p2+p3+p4,
+                         nnx.state(egf_alp0), nnx.state(g_path_sum_a),
+                         nnx.state(g_phi_a), nnx.state(self.da_x_0_T(alp, a_i))))
 
         return y, y_final, f_final, path_sum, f_final+path_sum, egf_alp0, \
             g_path_sum_a, g_phi_a, self.da_x_0_T(alp, a_i), egf_alp_tot
 
+    @jit(static_argnums=(0, 2, 3, 5))
     def integrate(self, alp: NeuralManifoldParameters,
                   fg_path_pay_off: Callable[[Numeric, Array, NeuralManifoldParameters],
                                             tuple[Numeric, Array, NeuralManifoldParameters]] | None,
                   fg_final_pay_off: Callable[[Numeric, Array, NeuralManifoldParameters],
                                              tuple[Numeric, Array, NeuralManifoldParameters]],
-                  params: list) -> tuple[Array, Numeric, Numeric, Numeric]:
+                  ts: Array, n_inner: int) -> tuple[Array, Numeric, Numeric, Numeric]:
         # version with no fg_path_pay_off
-        t0, t_final, n_div, n_inner = params
-        h = (t_final - t0) / n_div
-        y0 = self.x_0(alp)
-        y = y0.copy()
+        # t0, t_final, n_div, n_inner = params
+        # h = (t_final - t0) / n_div
+        y = self.x_0(alp)
         mu = self.initialize_mu()
+        path_sum = 0.
 
-        t = t0
-        path_sum = 0
+        def step(carry, times):
+            y, mu, path_sum = carry
+            ti, ti1 = times
 
-        for _ in range(n_div):
-            y, mu = self.forward_step(t, h, y0, y, mu, alp, n_inner)
-            if fg_path_pay_off:
-                f_path, _, _ = fg_path_pay_off(t+h, y, alp)
-                path_sum += f_path*h
+            y, mu = self.forward_step(
+                ti, ti1, y, y, mu, alp, n_inner
+            )
 
-            y0 = y.copy()
-            t += h
+            if fg_path_pay_off is not None:
+                f_path, _, _ = fg_path_pay_off(ti1, y, alp)
+                path_sum = path_sum + f_path * (ti1 - ti)
 
-        f_final, _, _ = fg_final_pay_off(t, y, alp)
-        return y, f_final, path_sum, f_final+path_sum
+            return (y, mu, path_sum), None
+
+        (y, mu, path_sum), _ = lax.scan(
+            step,
+            (y, mu, path_sum),
+            (ts[:-1], ts[1:]),
+        )
+
+        f_final, _, _ = fg_final_pay_off(ts[-1], y, alp)
+        return y, f_final, path_sum, f_final + path_sum
 
     @jit(static_argnums=(0,))
     def solve_kpp_inv_F_ymu_adj(
@@ -289,24 +403,35 @@ class NeuralParametrizedODE():
         mnf = self.man
         abi = self.ambient_integrator
 
-        ay = ry.copy()
-        amu = rmu.copy()
+        # ay = ry.copy()
+        # amu = rmu.copy()
 
-        def cond_fn(carry: tuple[Any, Any, int]) -> bool:
-            _, _, i = carry
-            return i < n_inner
+        def cond_fn(carry: tuple[Any, Any, int, Numeric]):
+            _, _, i, difference = carry
+            return (i < n_inner) & (difference >= self.tol)
 
-        def body_fn(carry: tuple[Array, Array, int]) -> tuple[Array, Array, int]:
-            ay, amu, i = carry
+        def body_fn(carry):
+            ay, amu, i, _ = carry
             amu = rmu
+
             ay_CpTNTamu = ay - mnf.d_constraint_adj(
-                y, amu + mnf.n_func_adj(y, ay))
+                y, amu + mnf.n_func_adj(y, ay)
+            )
 
-            ay = ry + mnf.x_n_func(y, ay_CpTNTamu, mu) \
-                + h*abi.Kx1_adj(t, h, y0, y, alp, ay_CpTNTamu)
-            return ay, amu, i + 1
+            new_ay = (
+                ry
+                + mnf.x_n_func(y, ay_CpTNTamu, mu)
+                + h * abi.Kx1_adj(t, h, y0, y, alp, ay_CpTNTamu)
+            )
 
-        ay, amu, _ = lax.while_loop(cond_fn, body_fn, (ay, amu, 0))
+            difference = jnp.linalg.norm(new_ay - ay)
+            return new_ay, amu, i + 1, difference
+
+        initial = (
+            ry, rmu, jnp.int32(0),
+            jnp.asarray(jnp.inf, dtype=ry.real.dtype),
+        )
+        ay, amu, _, _ = lax.while_loop(cond_fn, body_fn, initial)
 
         return ay, amu
 

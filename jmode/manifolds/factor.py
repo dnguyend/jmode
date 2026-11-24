@@ -273,4 +273,42 @@ class Factor(GlobalManifold):
         return jnp.concatenate(
             [-xix@sym(x.T@omgx)-x@sym(xix.T@omgx)-xix@a-x@da,
              -xib@a-b@da], axis=0)
-    
+
+    @jit(static_argnums=(0,))
+    def x_hproj(self, xf, omgf, zf):
+        _, al1, al2 = self.metric_pars
+
+        x, b = xf[:-1, :], xf[-1:, :]
+        ox, ob = omgf[:-1, :], omgf[-1:, :]
+        zx, zb = zf[:-1, :], zf[-1:, :]
+
+        den = 2*al1 + al2*jnp.sum(b*b)
+        k = al2/den
+
+        S = sym(x.T @ ox)
+        A = asym(x.T @ ox)
+        B = b.T @ b
+
+        C = 2*asym(b.T @ ob) - B@A - A@B
+        a = A + k*C
+
+        U = x.T @ zx
+        T = -asym(U + b.T @ zb)
+        P = T - k*(B@T + T@B)
+
+        # Transpose contribution in xix
+        gx = (
+            -zx@(S + a).T
+            - ox@sym(U)
+            - ox@P
+        )
+
+        # Transpose contribution in xib
+        gb = (
+            -zb@a.T
+            - 2*k*ob@T
+            + 2*k*b@(T@A + A@T)
+            - 2*al2**2/den**2*jnp.sum(C*T)*b
+        )
+
+        return jnp.concatenate([gx, gb], axis=0)

@@ -15,3 +15,9 @@ class RandomKey:
         ret = jrandom.normal(sk, shape)
         self.change_key(tmp)
         return ret
+
+    def uniform(self, shape=(), dtype=None, minval=0.0, maxval=1.0):
+        tmp, sk = jrandom.split(self.key)
+        ret = jrandom.uniform(self.key, shape, dtype, minval, maxval)
+        self.change_key(tmp)
+        return ret

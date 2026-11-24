@@ -4,7 +4,7 @@
 """
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-from jax import random, jit, lax
+from jax import random, jit, lax, custom_jvp
 
 
 def pos(x):
@@ -300,11 +300,24 @@ def lie(a, b):
     return a@b - b@a
 
 
-@jit
+@custom_jvp
 def jpolar(x):
     """ jax polar decomposition
     """
     return jla.solve(esqrtm(x.T@x), x.T).T
+
+
+@jpolar.defjvp
+def jpolar_jvp(primals, tangents):
+    (q,), (dq,) = primals, tangents
+    ei, ev = jla.eigh(q.T@q)
+    vsig = jnp.sqrt(ei)
+    # sig = ev@(vsig[:, None]*ev.T)
+    isig = ev@((1/vsig)[:, None]*ev.T)
+    # print(q@sig)
+    m = ev.T@(q.T@dq + dq.T@q)@ev
+    return q@isig, dq@isig \
+        - q@ev@((1/vsig)[:, None]*(m/(vsig[:, None] + vsig[None, :]))*(1/vsig)[None, :])@ev.T
 
 
 @jit

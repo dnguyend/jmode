@@ -1,36 +1,43 @@
 """Grassmann Factor
 """
-# from functools import partial
 
-
-import jax
+from jax import jit, Array
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-# from jax import jvp
 
-from ..utils.utils import (grand, sym, sym2, asym, esqrtm, jpolar)
+from ..utils.utils import (sym, sym2, asym, esqrtm, jpolar)
+from ..utils.random import RandomKey
 from .global_manifold import GlobalManifold
-
-# from .global_manifold import GlobalManifold, MGlobalManifold
 
 
 class GrassFactor(GlobalManifold):
     """Factor manifold
     """
-    def __init__(self, shape, metric_pars):
+    def __init__(self, shape: list | tuple, metric_pars: Array) -> None:
         """ shape and two metric parameter alpha
         the first n rows is for beta
         the last is F
         """
         self.shape = shape
-        n1, k = shape
-        self.dim = (n1-k)*k
+        n1, p = shape
+        self.coshape = (p, p)
+
+        self.dim = (n1-p)*p
         self.metric_pars = metric_pars
 
-    def name(self):
+    @classmethod
+    @jit(static_argnums=0)
+    def grass_transport(cls, x: Array, y: Array, v: Array) -> Array:
+        """This is the actual parallel transport on grassmann
+        """
+        u, s, w = jla.svd(x.T@y)
+        return (- x@u - y@w.T)@jnp.diag(1/(1+s))@w@(y.T@v) + v
+
+    def name(self) -> str:
         return f"Factor Ft({self.shape})"
 
-    def tangent_map(self, x, par):
+    @jit(static_argnums=0)
+    def tangent_map(self, x: Array, par: Array) -> Array:
         """ par
         """
         alp0, alp1, alp2 = self.metric_pars
@@ -43,40 +50,14 @@ class GrassFactor(GlobalManifold):
                               axis=0)
         return jnp.concatenate([ret, par[-1:, :]], axis=0)
 
-    @jax.jit(static_argnums=(0,))
-    def inner(self, x, a, b):
-        al0, al1, al2 = self.metric_pars
-        xx = x[:-1, :]
-        return al0*jnp.sum(a[:-1, :]*b[:-1, :]) \
-            + (al1-al0)*jnp.sum((xx.T@a[:-1, :])*(xx.T@b[:-1, :])) \
-            + al2*jnp.sum(a[-1, :]*b[-1, :])
-
-    @jax.jit(static_argnums=(0,))
-    def g_metric(self, x, omg):
-        al0, al1, al2 = self.metric_pars
-        xx = x[:-1, :]
-        omgx = omg[:-1, :]
-        return omg.at[:-1, :].set(al0*omgx + (al1-al0)*xx@(xx.T@omgx)
-                                  ).at[-1, :].set(omg[-1, :]*al2)
-
-    @jax.jit(static_argnums=(0,))
-    def inv_g_metric(self, x, omg):
-        al0, al1, al2 = self.metric_pars
-        xx = x[:-1, :]
-        omgx = omg[:-1, :]
-
-        return omg.at[:-1, :].set(
-            1/al0*omgx + (1/al1-1/al0)*xx@(xx.T@omgx)
-        ).at[-1, :].set(omg[-1, :]/al2)
-
-    @jax.jit(static_argnums=(0,))
-    def tproj(self, x, omg):
-        """ Metric compatible projection
+    @jit(static_argnums=(0,))
+    def tproj(self, x: Array, omg: Array) -> Array:
+        """ Metric projection to tangent space
         """
         return omg - jnp.zeros(self.shape).at[:-1, :].set(x[:-1, :]@sym(x[:-1, :].T@omg[:-1, :]))
 
-    @jax.jit(static_argnums=(0,))
-    def hproj(self, xf, omg):
+    @jit(static_argnums=(0,))
+    def hproj(self, xf: Array, omg: Array) -> Array:
         al0, al1, al2 = self.metric_pars
         
         b = xf[-1:, :]
@@ -90,7 +71,8 @@ class GrassFactor(GlobalManifold):
         return jnp.concatenate([omgx - x@sym(x.T@omgx) - x@a,
                                 omgb-b@a], axis=0)
 
-    def hproj_T(self, xf, omg):
+    @jit(static_argnums=(0,))
+    def hproj_T(self, xf: Array, omg: Array) -> Array:
         al0, al1, al2 = self.metric_pars
 
         b = xf[-1:, :]
@@ -100,7 +82,8 @@ class GrassFactor(GlobalManifold):
         omgb = omg[-1:, :]
 
         aT = asym(x.T@omgx) + 1/(2*al1 + al2*b2)*(
-            - al2*(asym(x.T@omgx)@b.T@b + b.T@b@asym(x.T@omgx)) \
+            - al2*(asym(x.T@omgx)@b.T@b
+                   + b.T@b@asym(x.T@omgx))
             + 2*al1*asym(b.T@omgb))
 
         retx = omgx - x@sym(x.T@omgx) - x@aT
@@ -108,20 +91,20 @@ class GrassFactor(GlobalManifold):
 
         return jnp.concatenate([retx, retb], axis=0)
 
-
-    @jax.jit(static_argnums=(0,))
-    def aff_proj(self, xf, omg):
+    @jit(static_argnums=(0,))
+    def aff_proj(self, xf: Array, omg: Array) -> Array:
         return self.hproj(xf, omg)
 
-    @jax.jit(static_argnums=(0,))
-    def aff_proj_T(self, xf, omg):
+    @jit(static_argnums=(0,))
+    def aff_proj_T(self, xf: Array, omg: Array) -> Array:
         return self.hproj_T(xf, omg)
 
-    @jax.jit(static_argnums=(0,))
-    def d_aff_proj(self, xf, dx, omg):
+    @jit(static_argnums=(0,))
+    def d_aff_proj(self, xf: Array, dx: Array, omg: Array) -> Array:
         return self.d_hproj(xf, dx, omg)
 
-    def x_aff_proj(self, xf, pp, omg):
+    @jit(static_argnums=(0,))
+    def x_aff_proj(self, xf: Array, pp: Array, omg: Array) -> Array:
         al0, al1, al2 = self.metric_pars
 
         b = xf[-1:, :]
@@ -153,40 +136,10 @@ class GrassFactor(GlobalManifold):
             )
         return jnp.concatenate([retx, retb], axis=0)
 
-    @jax.jit(static_argnums=(0,))
-    def kpp_inv_adj(self, y, mu, dy, dmu):
-        n, p = self.shape
-        # y = ymu[:n, :]
-        # mu = ymu[n:, :]
-        # dy, dmu = dymu
-
-        rm = dmu + self.n_func_adj(y, dy)        
-        ry =  dy - self.d_constraint_adj(y, rm)
-        
-        return ry, rm
-    
-
-    def hproj111(self, xf, omg):
-        v = xf[-1:, :].T
-        v2 = jnp.sum(v*v)
-        x = xf[:-1, :]
-        omgx = omg[:-1, :]
-        omgv = omg[-1:, :].T
-        
-        homgx = omgx - x@x.T@omgx \
-            + 1/(2+v2)*x@asym(x.T@omgx)@v@v.T \
-            + 1/(2+v2)*x@v@v.T@asym(x.T@omgx) \
-            - 2/(2+v2)*x@asym(v@omgv.T)
-        
-        homgv = (2/(2+v2)*asym(x.T@omgx)@v \
-                 + 1/(2+v2)*v@omgv.T@v
-                 + 2/(v2+2)*omgv
-                 ).T
-        return jnp.concatenate([homgx, homgv], axis=0)
-
-    def vproj(self, xf, omg):
+    @jit(static_argnums=(0,))
+    def vproj(self, xf: Array, omg: Array) -> Array:
         al0, al1, al2 = self.metric_pars
-        
+
         b = xf[-1:, :]
         b2 = jnp.sum(b*b)
         x = xf[:-1, :]
@@ -196,54 +149,35 @@ class GrassFactor(GlobalManifold):
         # a = 1/al1*(ff0 -al2/(2*al1 + al2*b2)*(b.T@b@ff0 + ff0@b.T@b))
         a = asym(x.T@omgx) + al2/(2*al1 + al2*b2)*(
             2*asym(b.T@omgb) - b.T@b@asym(x.T@omgx) - asym(x.T@omgx)@b.T@b)
-        
+
         return xf@a
 
-    def _vproj111(self, xf, omg):
-        v = xf[-1:, :].T
-        v2 = jnp.sum(v*v)
-        x = xf[:-1, :]
-        omgx = omg[:-1, :]
-        omgv = omg[-1:, :].T
-        a = asym(x.T@omgx) \
-            - 1/(2+v2)*asym(x.T@omgx)@v@v.T \
-            - 1/(2+v2)*v@v.T@asym(x.T@omgx) \
-            + 2/(2+v2)*asym(v@omgv.T)
-        
-        return jnp.concatenate([xf[:-1, :]@a, (-a@v.reshape(-1))[None, :]], axis=0)
-    
-    def rand_tvec(self, key, x):
+    def rand_tvec(self, key: RandomKey, x: Array) -> Array:
         """random tangent vector
         """
-        omg, key = grand(key, self.shape)
-        return self.tproj(x, omg), key
+        omg = key.randn(self.shape)
+        return self.tproj(x, omg)
 
-    def rand_vvec(self, key, x):
+    def rand_vvec(self, key: RandomKey, x: Array) -> Array:
         """random tangent vector
         """
-        a, key = grand(key, (self.shape[1], self.shape[1]))
-        a = asym(a)
-        return x.at[:-1, :].set(x[:-1, :]@a).at[-1, :].set(-a@x[-1, :]), key
+        a = asym(key.randn((self.shape[1], self.shape[1])))
+        return x.at[:-1, :].set(x[:-1, :]@a).at[-1, :].set(-a@x[-1, :])
 
-    def rand_hvec(self, key, xf):
+    def rand_hvec(self, key: RandomKey, xf: Array) -> Array:
         al0, al1, al2 = self.metric_pars
-        omg, key = grand(key, self.shape)
-        # a, key = grand(key, (self.shape[1], self.shape[1]))
+        omg = key.randn(self.shape)
         return jnp.zeros(self.shape).at[:-1, :].set(
             omg[:-1, :] - xf[:-1, :]@xf[:-1, :].T@omg[:-1, :] + al2/al1*xf[:-1, :]@asym(
-                omg[-1, :][:, None]@xf[-1, :][None, :])).at[-1, :].set(omg[-1, :]), key
+                omg[-1, :][:, None]@xf[-1, :][None, :])).at[-1, :].set(omg[-1, :])
 
-    def rand_ambient(self, key):
-        """Random ambient vector.
-        """
-        return grand(key, self.shape)    
-
-    def rand_point(self, key):
-        xt, key = self.rand_ambient(key)
+    def rand_point(self, key: RandomKey) -> Array:
+        xt = self.rand_ambient(key)
         x, _ = jla.qr(xt[:-1, :])
-        return xt.at[:-1, :].set(x), key
+        return xt.at[:-1, :].set(x)
 
-    def d_hproj_hor(self, xf, xif, etaf):
+    @jit(static_argnums=(0,))
+    def d_hproj_hor(self, xf: Array, xif: Array, etaf: Array) -> Array:
         """ Both xif and etaf are horizontal vectors
         """
         al0, al1, al2 = self.metric_pars
@@ -256,11 +190,11 @@ class GrassFactor(GlobalManifold):
 
         xix = xif[:-1, :]
         xib = xif[-1:, :]
-        bda =  0.5*al2**2*b2/al1/(2*al1 + al2*b2)*(jnp.sum(etab*b)*xib - jnp.sum(b*xib)*etab)\
-                + 2*al1/(2*al1 + al2*b2)*b@asym(xix.T@etax) \
+        bda = 0.5*al2**2*b2/al1/(2*al1 + al2*b2)*(jnp.sum(etab*b)*xib - jnp.sum(b*xib)*etab)\
+            + 2*al1/(2*al1 + al2*b2)*b@asym(xix.T@etax) \
             \
             + al2/al1*b@asym(xib.T@etab)
-        
+
         return - jnp.concatenate([x@(xix.T@etax
                                   + al2/al1/(2*al1 + al2*b2)*(
                                       + al2*(jnp.sum(etab*b)*asym(b.T@xib)
@@ -269,113 +203,43 @@ class GrassFactor(GlobalManifold):
                                   ) \
                                   + al2/al1*asym(xib.T@etab)),
                                   bda]
-                               , axis=0)
+                                 , axis=0)
     
-
-    @jax.jit(static_argnums=(0,))
-    def dhproj111(self, xf, xi, eta):
-        """ when all parameters are 111
-        """
-        v = xf[-1:, :].T
-        v2 = jnp.sum(v*v)
-        x = xf[:-1, :]
-        etax = eta[:-1, :]
-        etav = eta[-1:, :].T
-        xix = xi[:-1, :]
-        xiv = xi[-1:, :].T
-        xivdotv = jnp.sum(xiv*v)
-        etavdotv = jnp.sum(etav*v)
-        
-        hetax = 1/(v2+2)*x@(
-            + asym(xix.T@etax)@v@v.T
-            + v@v.T@asym(xix.T@etax)
-            - (v2+2)*xix.T@etax
-            - xivdotv*asym(etav@v.T)
-            + (v2+2)*asym(etav@xiv.T)
-            + etavdotv*asym(xiv@v.T)
-            )
-        
-        hetav = 1/(2+v2)*(etavdotv*xiv-xivdotv*etav
-                          + xix.T@etax@v - etax.T@xix@v).T
-        
-        return jnp.concatenate([hetax, hetav], axis=0)
-
-    def gamma(self, xf, xif, etaf):
-        al0, al1, al2 = self.metric_pars
-
-        b = xf[-1:, :]
-        b2 = jnp.sum(b*b)
-        x = xf[:-1, :]
-        etax = etaf[:-1, :]
-        etab = etaf[-1:, :]
-
-        xix = xif[:-1, :]
-        xib = xif[-1:, :]
-        
-        def grass_proj(omg):
-            return omg - x@(x.T@omg)
-
-        ggx =  x@sym(xix.T@etax) \
-            + (al0 - al1)/al0*grass_proj(xix@(etax.T@x) + etax@(xix.T@x))
-        
-        ggb = jnp.zeros_like(b)
-        bda =  0.5*al2**2*b2/al1/(2*al1 + al2*b2)*(jnp.sum(etab*b)*xib - jnp.sum(b*xib)*etab)\
-                + 2*al1/(2*al1 + al2*b2)*b@asym(xix.T@etax) \
-                + al2/al1*b@asym(xib.T@etab)
-
-        return jnp.concatenate([x@(xix.T@etax
-                                  + al2/al1/(2*al1 + al2*b2)*(
-                                      + al2*(jnp.sum(etab*b)*asym(b.T@xib)
-                                             - jnp.sum(b*xib)*asym(b.T@etab))\
-                                      - al1*(b.T@b@asym(xix.T@etax) + asym(xix.T@etax)@b.T@b)
-                                  ) \
-                                  + al2/al1*asym(xib.T@etab))
-                                + al2/al1*(al0 - al1)/al0*grass_proj(
-                                    xix@asym(b.T@etab) + etax@asym(b.T@xib)),
-                                  bda], axis=0)
-
-    @jax.jit(static_argnums=(0,))
-    def n_func(self, y, a):
+    @jit(static_argnums=(0,))
+    def n_func(self, y: Array, a: Array) -> Array:
         return jnp.zeros_like(y).at[:-1, :].set(0.5*y[:-1, :]@a)
 
-    @jax.jit(static_argnums=(0,))    
-    def n_func_adj(self, y, pp):
+    @jit(static_argnums=(0,))
+    def n_func_adj(self, y: Array, pp: Array) -> Array:
         return 0.5*sym(y[:-1, :].T@pp[:-1, :])
 
-    def constraint(self, y):        
+    def constraint(self, y: Array) -> Array:
         return y[:-1, :].T@y[:-1, :] - jnp.eye(y.shape[1])
 
-    @jax.jit(static_argnums=(0,))    
-    def d_constraint(self, y, xi):
+    @jit(static_argnums=(0,))
+    def d_constraint(self, y: Array, xi: Array) -> Array:
         return sym2(y[:-1, :].T@xi[:-1, :])
 
-    @jax.jit(static_argnums=(0,))
-    def d_constraint_adj(self, y, a):
+    @jit(static_argnums=(0,))
+    def d_constraint_adj(self, y: Array, a: Array) -> Array:
         return jnp.zeros_like(y).at[:-1, :].set(2*y[:-1, :]@a)
 
-    @jax.jit(static_argnums=(0,))
-    def d_n_func(self, y, xi, a):
+    @jit(static_argnums=(0,))
+    def d_n_func(self, y: Array, xi: Array, a: Array) -> Array:
         return jnp.zeros_like(y).at[:-1, :].set(0.5*xi[:-1, :]@a)
 
-    @jax.jit(static_argnums=(0,))    
-    def d_n_func_adj(self, y, pp, mu):
+    @jit(static_argnums=(0,))
+    def x_n_func(self, y: Array, pp: Array, mu: Array) -> Array:
         return jnp.zeros_like(y).at[:-1, :].set(0.5*pp[:-1, :]@mu)
 
-    def _retract(self, xf, vf):
-        """ second order retraction, but simple
-        """
-        xf1 = xf + vf - 0.5*self.hproj(xf, self.gamma(xf, vf, vf))
-        ei, ev = jla.eigh(xf1[:-1, :].T@xf1[:-1, :])
-        return jnp.concatenate(
-            [xf1[:-1, :]@ev@((1/jnp.sqrt(ei))[:, None]*ev.T),
-             xf1[-1:, :]], axis=0)
-
-    def approx_nearest(self, q):
+    @jit(static_argnums=(0,))
+    def approx_nearest(self, q: Array) -> Array:
         """approximate nearest point
         """
         return jnp.concatenate([jpolar(q[:-1, :]), q[-1:, :]])
 
-    def d_approx_nearest(self, q, dq):
+    @jit(static_argnums=(0,))
+    def d_approx_nearest(self, q: Array, dq: Array) -> tuple[Array, Array]:
         """ derivative of approx_nearest
         """
         ei, ev = jla.eigh(q[:-1, :].T@q[:-1, :])
@@ -389,7 +253,8 @@ class GrassFactor(GlobalManifold):
             dq.at[:-1, :].set(
                 dq[:-1, :]@isig - q[:-1, :]@isig@dsig@isig)
 
-    def d_approx_nearest_T(self, q, pp):
+    @jit(static_argnums=(0,))
+    def d_approx_nearest_T(self, q: Array, pp: Array) -> Array:
         """ derivative of approx_nearest
         """
         ei, ev = jla.eigh(q[:-1, :].T@q[:-1, :])
@@ -401,8 +266,8 @@ class GrassFactor(GlobalManifold):
                               / (vsig[:, None] * vsig[None, :])/(vsig[:, None] + vsig[None, :]))@ev.T),
              pp[-1:, :]], axis=0)
     
-
-    def d_hproj(self, xf, xif, omgf):
+    @jit(static_argnums=(0,))
+    def d_hproj(self, xf: Array, xif: Array, omgf: Array) -> Array:
         al0, al1, al2 = self.metric_pars
         
         b = xf[-1:, :]
@@ -427,3 +292,4 @@ class GrassFactor(GlobalManifold):
         return jnp.concatenate(
             [-xix@sym(x.T@omgx)-x@sym(xix.T@omgx)-xix@a-x@da,
              -xib@a-b@da], axis=0)
+    

@@ -83,7 +83,7 @@ class Grassmann(GlobalManifold):
         return 0.5*xi@a
 
     @jax.jit(static_argnums=(0,))
-    def d_n_func_adj(self, y, pp, mu):
+    def x_n_func_adj(self, y, pp, mu):
         return 0.5*pp@mu
 
     @jax.jit(static_argnums=(0,))

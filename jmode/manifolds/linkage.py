@@ -5,10 +5,8 @@
 
 import jax
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
-# from jax import jvp
 
-from ..utils.utils import (grand, cyclic_solve)
+from ..utils.utils import (cyclic_solve)
 from .global_manifold import GlobalManifold
 
 
@@ -225,14 +223,14 @@ class CircularLinkage(GlobalManifold):
         """
         y = self._base_point[...]
         while True:
-            tmp, key = self.rand_ambient(key)
+            tmp = self.rand_ambient(key)
             y = self.approx_nearest(self._base_point + explore*tmp)
             if jnp.max(self.constraint(y)) < tol:
-                return y, key
+                return y
 
     def rand_vec(self, key, x):
-        vec, key = grand(key, x.shape)
-        return self.aff_proj(x, vec), key
+        vec = self.rand_ambient(key)
+        return self.aff_proj(x, vec)
 
     @jax.jit(static_argnums=(0, 2))
     def approx_nearest(self, q, n_iter=10):
@@ -269,15 +267,15 @@ class TangentCircularLinkage(GlobalManifold):
     def rand_point(self, key):
         """random point on  manifold
         """
-        x, key = self.base.rand_point(key)
-        v, key = self.base.rand_vec(key, x)
-        return jnp.concatenate([x, v], axis=0), key
+        x = self.base.rand_point(key)
+        v = self.base.rand_vec(key, x)
+        return jnp.concatenate([x, v], axis=0)
 
     def rand_vec(self, key, x):
         """random tangent vector
         """
-        omg, key = grand(key, self.shape)
-        return self.aff_proj(x, omg), key
+        omg = self.rand_ambient(key)
+        return self.aff_proj(x, omg)
 
     @jax.jit(static_argnums=(0,))
     def constraint(self, xv):

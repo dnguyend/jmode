@@ -5,10 +5,12 @@ import jax
 import jax.numpy as jnp
 # import jax.numpy.linalg as jla
 
-from jax import random
+from jmode.utils.random import RandomKey
+from jmode.utils.flax_utils import dot_pytree
 from jax.numpy import zeros
 from jmode.models.flax_unconstrained_parametrized_ode import (
     NeuralUnconstrainedODE)
+
 
 from jmode.models.mid_point_flax import MidPoint
 
@@ -65,8 +67,8 @@ def loss_fn(alp: JoinParams,
     ret = ode.adjoint_gradient(alp,
                                lambda t, w, alp: (
                                    jnp.sum(ode.vector_field(t, w, alp)**2),
-                                   2*ode.partial_x_vector_field_adjoint(t, w, alp, ode.vector_field(t, w, alp)),
-                                   ode.da_vector_field_adjoint(t, w, alp, ode.vector_field(t, w, alp))),
+                                   2*ode.partial_x_vector_field_adj(t, w, alp, ode.vector_field(t, w, alp)),
+                                   ode.da_vector_field_adj(t, w, alp, ode.vector_field(t, w, alp))),
                                lambda t, w, alp: (jnp.sum((y - z@w)**2),
                                                   -2*z.T@(y - z@w),
                                                   jax.tree.map(jnp.zeros_like, alp)),
@@ -89,18 +91,18 @@ def train_step(alp, optimizer, ode, z, y, extra_cfg):
 # Initialize components
 def test():
     rngs = nnx.Rngs(42)
-    key = random.PRNGKey(0)
+    key = RandomKey(0)
 
     n = 5
     p = 3
 
     mnf = FullMatrix((n, p))
-    x, key = mnf.rand_point(key)
+    x = mnf.rand_point(key)
 
     model = NeuralNetwork(mnf, rngs=rngs)
     alp = JoinParams(model, mnf)
 
-    w0, key = mnf.rand_point(key)
+    w0 = mnf.rand_point(key)
     print(model(w0))
     
     # W0 = ipca_fit(problem.mnf, Z, Y)
@@ -123,7 +125,7 @@ def test():
     # loss_val = train_step(alp, optimizer, ode, z_batch, y_batch, extra_cfg)
 
     gr1 = jax.grad(lambda alp: jnp.sum(ode.vector_field(0., w0, alp)**2))(alp)
-    gr2 = ode.da_vector_field_adjoint(0., w0, alp, 2*ode.vector_field(0., w0, alp))
+    gr2 = ode.da_vector_field_adj(0., w0, alp, 2*ode.vector_field(0., w0, alp))
     print(gr1.model.linear2.kernel)
 
     dlt = 1e-4
@@ -132,8 +134,8 @@ def test():
     i_ret = ode.integrate(alp,
                           lambda t, w, alp: (
                               jnp.sum(ode.vector_field(t, w, alp)**2),
-                              2*ode.partial_x_vector_field_adjoint(t, x, alp, ode.vector_field(t, w, alp)),
-                              ode.da_vector_field_adjoint(t, x, alp, 2*ode.vector_field(t, w, alp))),
+                              2*ode.partial_x_vector_field_adj(t, x, alp, ode.vector_field(t, w, alp)),
+                              ode.da_vector_field_adj(t, x, alp, 2*ode.vector_field(t, w, alp))),
                           lambda t, w, alp: (jnp.sum((y_batch - z_batch@w)**2),
                                              -2*z_batch.T@(y_batch - z_batch@w),
                                              jax.tree.map(jnp.zeros_like, alp)),
@@ -146,8 +148,8 @@ def test():
     i_ret1 = ode.integrate(alp1,
                            lambda t, w, alp: (
                                jnp.sum(ode.vector_field(t, w, alp)**2),
-                               2*ode.partial_x_vector_field_adjoint(t, x, alp, ode.vector_field(t, w, alp)),
-                               ode.da_vector_field_adjoint(t, x, alp, 2*ode.vector_field(t, w, alp))),
+                               2*ode.partial_x_vector_field_adj(t, x, alp, ode.vector_field(t, w, alp)),
+                               ode.da_vector_field_adj(t, x, alp, 2*ode.vector_field(t, w, alp))),
                            lambda t, w, alp: (jnp.sum((y_batch - z_batch@w)**2),
                                               -2*z_batch.T@(y_batch - z_batch@w),
                                               jax.tree.map(jnp.zeros_like, alp)),
@@ -158,13 +160,26 @@ def test():
     ret = ode.adjoint_gradient(alp,
                                lambda t, w, alp: (
                                    jnp.sum(ode.vector_field(t, w, alp)**2),
-                                   2*ode.partial_x_vector_field_adjoint(t, w, alp, ode.vector_field(t, w, alp)),
-                                   ode.da_vector_field_adjoint(t, w, alp, 2*ode.vector_field(t, w, alp))),
+                                   2*ode.partial_x_vector_field_adj(t, w, alp, ode.vector_field(t, w, alp)),
+                                   ode.da_vector_field_adj(t, w, alp, 2*ode.vector_field(t, w, alp))),
                                lambda t, w, alp: (jnp.sum((y_batch - z_batch@w)**2),
                                                   -2*z_batch.T@(y_batch - z_batch@w),
                                                   jax.tree.map(jnp.zeros_like, alp)),
                                extra_cfg)
 
+
+    print(jax.jvp(lambda alp:
+                  ode.integrate(alp,
+                          lambda t, w, alp: (
+                              jnp.sum(ode.vector_field(t, w, alp)**2),
+                              2*ode.partial_x_vector_field_adj(t, x, alp, ode.vector_field(t, w, alp)),
+                              ode.da_vector_field_adj(t, x, alp, 2*ode.vector_field(t, w, alp))),
+                          lambda t, w, alp: (jnp.sum((y_batch - z_batch@w)**2),
+                                             -2*z_batch.T@(y_batch - z_batch@w),
+                                             jax.tree.map(jnp.zeros_like, alp)),
+                          extra_cfg)[-1], (alp,), (dalp,))[1])
+
+    
     print(dot_pytree(ret[-1], dalp))
     
     
@@ -178,12 +193,3 @@ def test():
 
 
 
-
-    # --- Compute the dot product <grad, direction> ---
-
-    
-    # directional_derivative = dot_pytree(gr1, direction)
-    # print("grad · direction =", directional_derivative)    
-    # dir_der = nnx.jvp(lambda alp: loss_fn(alp, ode, z_batch, y_batch, extra_cfg)[0],
-    #                  (alp,), (dalp,))[1]
-                      

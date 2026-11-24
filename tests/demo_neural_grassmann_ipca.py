@@ -458,7 +458,7 @@ def test_big():
     # not doing much
     # print(jax.grad(lambda w: jnp.sum(ode.vector_field(t0, w, alp)[:-1, :]**2))(W0))
     
-    model = aMLP(mnf, rngs=rngs, dtype=jnp.float64)    
+    model = aMLP(mnf, rngs=rngs, dtype=jnp.float64)
     alp = aMLPManifoldParameters(model, mnf)
     # 4. Bind a single optimizer to the joint container
     optimizer = nnx.Optimizer(alp, optax.adam(learning_rate=1e-3),
@@ -473,6 +473,7 @@ def test_big():
     i_ret = loss_no_grad(alp, ode, C, Y, extra_cfg)
     i_ret1 = loss_no_grad(alp1, ode, C, Y, extra_cfg)
     a_ret = loss_fn(alp, ode, C, Y, extra_cfg)
+    print(i_ret)
     print((i_ret1 - i_ret)/dlt)
     print(dot_pytree(a_ret[-1], dalp))
 

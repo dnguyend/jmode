@@ -39,10 +39,19 @@ class aMLPManifoldParameters(nnx.Module):
         n1, p = self.man.shape
 
         self.a_x_0 = nnx.Param(
-            self.man.aff_proj(
+            x_0_base + self.man.aff_proj(
                 x_0_base,
                 random.normal(rngs.params(), (n1, p))))
         self.a_eta_0 = nnx.Param(random.normal(rngs.params(), (n1-1-p, p)))
+
+    def set_x_eta_0(self, x_0: Array, a_eta_0) -> None:
+        """
+        """
+        n1, p = self.man.shape
+
+        self.a_x_0 = nnx.Param(x_0)
+        # self.a_eta_0 = nnx.Param(jnp.zeros(n1-1-p, p))
+        self.a_eta_0 = nnx.Param(a_eta_0)
 
     @jit(static_argnums=(0,))
     def ambient_x_0(self) -> nnx.Param[Array]:
@@ -55,6 +64,9 @@ class aMLPManifoldParameters(nnx.Module):
 
     @jit(static_argnums=(0,))
     def ambient_vector_field(self, x: Array) -> Array:
+        """ There are two parts. The stiefel/grassmann block is
+        parallel transport of a tangent vector from Inp to x_0
+        """
         n1, p = x.shape
         x_0 = self.man.approx_nearest(self.ambient_x_0())[:-1, :]
         v = jnp.zeros((n1-1, p)).at[p:, :].set(self.a_eta_0)
@@ -123,6 +135,14 @@ class aMLP(nnx.Module):
         self.linear2 = nnx.Linear(p, p, rngs=rngs, param_dtype=dtype)
         self.linear3 = nnx.Linear(p, n1, rngs=rngs, param_dtype=dtype)
 
+    def set_zero(self):
+        self.linear1.kernel[...] = jnp.zeros_like(self.linear1.kernel[...])
+        self.linear1.bias[...] = jnp.zeros_like(self.linear1.bias[...])
+        self.linear2.kernel[...] = jnp.zeros_like(self.linear2.kernel[...])
+        self.linear2.bias[...] = jnp.zeros_like(self.linear2.bias[...])
+        self.linear3.kernel[...] = jnp.zeros_like(self.linear3.kernel[...])
+        self.linear3.bias[...] = jnp.zeros_like(self.linear3.bias[...])
+
     @jit(static_argnums=(0,))
     def __call__(self, x: Array) -> Array:
         return self.linear3(
@@ -142,6 +162,7 @@ class NeuralIpcaODE(NeuralParametrizedODE):
         self.man: Factor = man
         self.ambient_integrator = ambient_integrator_class(self)
         self.static_pars = static_pars
+        self.tol = 1e-12
 
     def name(self) -> str:
         return f"NeuralIpcaODE {(self.man.shape[0]-1, self.man.shape[1])}"

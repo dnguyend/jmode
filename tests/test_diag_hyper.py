@@ -3,17 +3,16 @@ import jax.numpy as jnp
 import jax.numpy.linalg as jla
 from jax import random, jvp, grad
 
-from jmode.utils.utils import (grand, tdot, complement_basis_for_vector,
+from jmode.utils.utils import (tdot, complement_basis_for_vector,
                                tTdot, esqrtm)
+
+from jmode.utils.random import RandomKey
 
 from jmode.manifolds.diag_hypersurface import (DiagHypersurface,
                                                TangentDiagHypersurface)
 
 from jmode.models.hypersurface_jacobi_field import HypersurfaceJacobiField
 from jmode.models.mid_point import MidPoint
-
-from jmode.utils.utils import (grand, sym, asym)
-
 
 jax.config.update("jax_enable_x64", True)
 
@@ -25,14 +24,15 @@ def cz(a):
 def testDiag():
     n = 5
     p = 3
-    key = random.PRNGKey(0)
+    # key = random.PRNGKey(0)
+    key = RandomKey(0)
 
     dhf = DiagHypersurface(1+.2*jnp.arange(n), p)
 
-    x, key = dhf.rand_point(key)
-    v, key = dhf.rand_vec(key, x)
-    omg, key = dhf.rand_ambient(key)
-    omg1, key = dhf.rand_ambient(key)
+    x = dhf.rand_point(key)
+    v = dhf.rand_vec(key, x)
+    omg = dhf.rand_ambient(key)
+    omg1 = dhf.rand_ambient(key)
     print(dhf.inner_ambient(omg1, dhf.aff_proj_T(x, omg)))
     print(dhf.inner_ambient(omg, dhf.aff_proj(x, omg1)))
     
@@ -44,7 +44,7 @@ def testDiag():
     print(dhf.d_aff_proj(x, v, omg).dot(omg1))
     print(v.dot(dhf.x_aff_proj(x, omg1, omg)))
 
-    a, key = grand(key, (1,))
+    a = key.randn((1,))
 
     print(cz(dhf.constraint(x)))
 
@@ -59,20 +59,20 @@ def testDiag():
     print(dhf.d_n_func(x, a, v)
           - jax.jvp(lambda x: dhf.n_func(x, a), (x,), (v,))[1])
 
-    print(jnp.sum(dhf.d_n_func(x, a, v)*omg))
-    print(jnp.sum(dhf.d_n_func_adj(x, a, omg)*v))
+    print(jnp.sum(dhf.d_n_func(x, v, a)*omg))
+    print(jnp.sum(dhf.x_n_func(x, omg, a)*v))
 
     tdhf = TangentDiagHypersurface(1+.2*jnp.arange(n), p)
-    xv, key = tdhf.rand_point(key)
+    xv = tdhf.rand_point(key)
 
     print(dhf.constraint(xv[:, 0]))
     print(cz(dhf.aff_proj(xv[:, 0], xv[:, 1]) - xv[:, 1]))
     print(tdhf.constraint(xv))
-    omgv, key = tdhf.rand_ambient(key)
+    omgv = tdhf.rand_ambient(key)
     print(jax.jvp(lambda xv: tdhf.constraint(xv), (xv,), (omgv,))[1]
           - tdhf.d_constraint(xv, omgv))
 
-    ab, key = grand(key, (2,))
+    ab = key.randn((2,))
     print(tdhf.d_constraint(xv, tdhf.n_func(xv, ab)) - ab)
     print(cz(tdhf.aff_proj(xv, omgv)
              - tdhf.aff_proj(xv, tdhf.aff_proj(xv, omgv))))
@@ -92,7 +92,7 @@ def testDiag():
 
 def compareSim():
     n = 5
-    key = random.PRNGKey(0)
+    key = RandomKey(0)
 
     p = 4
     tdhf = TangentDiagHypersurface(1+.2*jnp.arange(n), p)
@@ -104,21 +104,21 @@ def compareSim():
     h = t_final/n_div
     n_inner = 10
     
-    a_drift, key = grand(key, (n,))
-    a_x, key = grand(key, (n,))
+    a_drift = key.randn((n,))
+    a_x = key.randn((n,))
     alp = jnp.abs(jnp.concatenate([a_drift, a_x]))
-    dalp, key = grand(key, alp.shape)
+    dalp = key.randn(alp.shape)
 
     # params = alp, t_final, n_div
 
-    x0, key = tdhf.base.rand_point(key)
-    xT, key = tdhf.base.rand_point(key)
+    x0 = tdhf.base.rand_point(key)
+    xT = tdhf.base.rand_point(key)
 
     hjf_ode = HypersurfaceJacobiField(
         tdhf, MidPoint, static_pars=(x0,))
 
-    xv, key = tdhf.rand_point(key)
-    dw, key = grand(key, xv.shape)
+    xv = tdhf.rand_point(key)
+    dw = key.randn(xv.shape)
 
     xiv = tdhf.aff_proj(xv, dw)
     vf = hjf_ode.vector_field(0., xv, alp)
