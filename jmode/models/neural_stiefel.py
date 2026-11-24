@@ -1,25 +1,34 @@
 import jax
 import jax.numpy as jnp
-from jax import jvp, grad
+from jax import grad, jvp
 from jax.numpy import zeros
 from flax import nnx
 
 
-from jmode.manifolds.grassmann import Grassmann
-from jmode.models.flax_parametrized_ode import (
+from jmode.manifolds.stiefel import Stiefel
+from jmode.core.flax_parametrized_ode import (
     NeuralParametrizedODE)
 
 
+
+def stiefel_flax_random_like(alp: nnx.Module, rstream: nnx.Rngs.RngStream):
+    graphdef, state = nnx.split(alp)
+    state = jax.tree.map(lambda p: rstream(shape=p.shape),
+                         nnx.state(alp))
+    state['a_x_0'] = jax.tree.map(lambda p: alp.man.iprj(p),
+                                  state['a_x_0'])
+    return nnx.merge(graphdef, state)
+
+
 class aMLPManifoldParameters(nnx.Module):
-    def __init__(self, model: nnx.Module, mnf: Grassmann):
+    def __init__(self, model: nnx.Module, mnf: Stiefel):
         self.model = model  # Holds network parameters (v1)
         self.man = mnf
-        n1, p = mnf.shape
-        self.a_x_0 = nnx.Param(zeros((n1-p, p)))
+        n, p = mnf.shape
+        self.a_x_0 = nnx.Param(zeros((n, p)))
 
     def ambient_x_0(self, x_0_base):
-        # return x_0_base + self.a_x_0
-        return x_0_base + self.man.tangent_map(x_0_base, self.a_x_0)
+        return x_0_base + self.man.tangent_map(x_0_base, self.man.iprj(self.a_x_0))
 
     def ambient_vector_field(self, x):
         return self.model(x)
@@ -43,7 +52,7 @@ class aMLP(nnx.Module):
             (di)[n:][:, None]*x[1:, :])
 
 
-class NeuralGrassmannIpcaODE(NeuralParametrizedODE):
+class NeuralStiefelIpcaODE(NeuralParametrizedODE):
     """
     NeuralIpcaOde
     """
@@ -64,8 +73,7 @@ class NeuralGrassmannIpcaODE(NeuralParametrizedODE):
     def da_x_0(self, alp, dalp):
         return self.man.d_approx_nearest(
             alp.ambient_x_0(self.x_0_base),
-            jvp(lambda alp: alp.ambient_x_0(self.x_0_base),
-                (alp,), (dalp,))[1])
+            jvp(lambda alp: alp.ambient_x_0(self.x_0_base), (alp,), (dalp,))[1])
 
     def da_x_0_T(self, alp, b):
         b1 = self.man.d_approx_nearest_T(alp.ambient_x_0(self.x_0_base), b)
@@ -75,5 +83,3 @@ class NeuralGrassmannIpcaODE(NeuralParametrizedODE):
     def initialize_mu(self):
         p = self.man.shape[1]
         return zeros((p, p))
-
-

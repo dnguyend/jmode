@@ -8,12 +8,12 @@ import jax.numpy.linalg as jla
 
 from ..manifolds.stiefel import Stiefel
 
-from .parametrized_ode import ParametrizedODE
+from ..core.parametrized_ode import ParametrizedODE
 
 type Numeric = float | Array
 
 
-class ParametrizedStiefelODEBasicTest(ParametrizedODE):
+class ParametrizedStiefelODEDemo(ParametrizedODE):
     """
     simplest form:
     brownian + a base density A x

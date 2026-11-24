@@ -5,7 +5,7 @@ from jax import jit, Array
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
 
-from jmode.manifolds.parametrized_ode import UnconstrainedParametrizedODE
+from ..core.unconstrained_parametrized_ode import UnconstrainedParametrizedODE
 
 
 class ParametrizedFullMatrixODEBasic(UnconstrainedParametrizedODE):

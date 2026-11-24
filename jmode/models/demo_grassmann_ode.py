@@ -7,7 +7,7 @@ import jax.numpy.linalg as jla
 
 from jmode.utils.utils import (grand, sym, sym2)
 
-from jmode.models.parametrized_ode import ParametrizedODE
+from jmode.core.parametrized_ode import ParametrizedODE
 from jmode.manifolds.grassmann import Grassmann
 
 

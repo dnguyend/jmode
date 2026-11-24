@@ -12,7 +12,7 @@ from jmode.utils.flax_utils import flax_zeros_like
 #    dot_pytree, print_pytree)
 
 from jmode.manifolds.factor import Factor
-from jmode.models.flax_parametrized_ode import (
+from jmode.core.flax_parametrized_ode import (
     NeuralParametrizedODE)
 
 type Numeric = float | Array

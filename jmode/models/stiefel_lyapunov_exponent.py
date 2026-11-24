@@ -10,7 +10,7 @@ from jax import Array
 from jmode.utils.utils import (grand, sym2, sym, asym, expmv_antisymmetric_thin)
 from jmode.manifolds.stiefel import Stiefel
 
-from .parametrized_ode import ParametrizedODE
+from ..core.parametrized_ode import ParametrizedODE
 
 
 import jax.numpy as jnp

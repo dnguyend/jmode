@@ -8,10 +8,9 @@ import jax.numpy.linalg as jla
 from jax import Array
 
 
-from malliavin.utils.utils import (grand, sym2, sym, asym)
+from jmode.utils.utils import (grand, sym2, sym, asym)
 
-from malliavin.manifolds.parametrized_ode import (
-    ParametrizedODE)
+from ..core.parametrized_ode import ParametrizedODE
 
 
 class Factor():
