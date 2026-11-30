@@ -2,8 +2,20 @@ import jax
 import jax.numpy as jnp
 from functools import partial
 
+# Canonical method names accepted by ``integration_weights``.
+INTEGRATION_WEIGHT_METHODS = (
+    "right",
+    "trapezoid",
+    "simpson",
+    "simpson38",
+    "newtoncotes",
+)
+
+
 @partial(jax.jit, static_argnames=("N", "method"))
-def integration_weights(N, t0, tf, method="trapezoid"):
+def integration_weights(
+        N: int, t0: float | jax.Array, tf: float | jax.Array, method: str = "trapezoid",
+) -> jax.Array:
     """Return N+1 quadrature weights for a uniform grid."""
     h = (tf - t0) / N
     c = jnp.zeros(N + 1)

@@ -7,10 +7,10 @@ from jmode.utils.utils import (sym, sym2)
 from jmode.utils.random import RandomKey
 
 from jmode.manifolds.stiefel import Stiefel
-from jmode.models.mid_point import MidPoint
+from jmode.core.mid_point import ImplicitMidPoint
 
 
-from jmode.models.basic_stiefel_ode import ParametrizedStiefelODEBasicTest
+from jmode.models.demo_stiefel_ode import ParametrizedStiefelODEDemo
 
 jax.config.update("jax_enable_x64", True)
 
@@ -128,8 +128,8 @@ def compareSim():
 
     params = alp, t_final, n_div
         
-    stf_ode = ParametrizedStiefelODEBasicTest(
-        msf, MidPoint, static_pars=jnp.array([.1, .2]))
+    stf_ode = ParametrizedStiefelODEDemo(
+        msf, ImplicitMidPoint, static_pars=jnp.array([.1, .2]))
     
     x = msf.rand_point(key)
     dw = msf.rand_ambient(key)
@@ -138,8 +138,8 @@ def compareSim():
 
     # ymu0 = jnp.concatenate([x.reshape(-1), jnp.zeros((p*(p+1))//2)])
 
-    ysolve, musolve = stf_ode.forward_step(t0, h, x, x.copy(), jnp.zeros((p, p)), alp, 10)
-    x0, musolve_x = stf_ode.backward_step(t0+h, h, ysolve.copy(), ysolve, jnp.zeros((p, p)), alp, 10)
+    ysolve, musolve = stf_ode.forward_step(t0, t0+h, x, x.copy(), jnp.zeros((p, p)), alp, 10)
+    x0, musolve_x = stf_ode.backward_step(t0+h, t0, ysolve.copy(), ysolve, jnp.zeros((p, p)), alp, 10)
 
     print(cz(x0 - x))
     print(cz(musolve - musolve_x))
@@ -186,7 +186,7 @@ def compareSim():
     xx0 = stf_ode.x_0(alp)
     print(cz(xx0.T@xx0 - jnp.eye(p)))
 
-    ret = stf_ode.da_vector_field_adjoint(t0, x, alp, dw)    
+    ret = stf_ode.da_vector_field_adj(t0, x, alp, dw)    
     # print(jnp.sum(ret[1]*xi) - jnp.sum(stf_ode.dxa_vector_field(t0, x, alp, xi, dalp)[1]*dw))
     print(jnp.sum(ret*dalp) - jnp.sum(stf_ode.dxa_vector_field(t0, x, alp, xi, dalp)[2]*dw))
 
@@ -216,24 +216,25 @@ def compareSim():
     # stf_ode.man.kpp_inv_adj(ymu[:n, :], ymu[n:, :], alp, dymu2[:n, :], dymu2[n:, :])
     # print(jnp.sum(*dymu))
 
-    dymu_s2 = stf_ode.solve_F_ymu_adjoint(t0+h, h, y0,
-                                          ymu[:n, :], ymu[n:, :],
-                                          alp, dymu2[:n, :], dymu2[n:, :], n_inner)
+    dymu_s2 = stf_ode.solve_F_ymu_adj(t0+h, h, y0,
+                                      ymu[:n, :], ymu[n:, :],
+                                      alp, dymu2[:n, :], dymu2[n:, :], n_inner)
 
     print(jnp.sum(dymu_s2[0]*rhs[0]) + jnp.sum(dymu_s2[1]*rhs[1]))
     print(jnp.sum(dymu*dymu2))    
     
     # a_i, f_final2, path_sum2, tot_val, egf_alp2, dax0ai, egf_alp_tot2
+    ts = t0 + (t_final-t0)/n_div*jnp.arange(n_div+1)
     val = stf_ode.integrate(
         alp, None,
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     retx = jax.jvp(lambda alp:
                    stf_ode.integrate(
                        alp, None,
                        lambda t, x, alp: jax_FG3(t, x, alp, amat),
-                       (t0, t_final, n_div, n_inner))[1],
+                       ts, n_inner)[1],
                    (alp,), (dalp,))
              
     print(retx[-1])
@@ -241,7 +242,7 @@ def compareSim():
     ret = stf_ode.adjoint_gradient(
         alp, None,
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     print(ret[-1].dot(dalp))
     
@@ -250,21 +251,21 @@ def compareSim():
         alp,
         lambda t, x, alp: jax_gG3(t, x, alp, amat),            
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     ret3x =jax.jvp(lambda alp:
                   stf_ode.integrate(
                       alp,
                       lambda t, x, alp: jax_gG3(t, x, alp, amat),
                       lambda t, x, alp: jax_FG3(t, x, alp, amat),
-                      (t0, t_final, n_div, n_inner))[-1],
+                      ts, n_inner)[-1],
                   (alp,), (dalp,))[1]
 
     ret3 = stf_ode.adjoint_gradient(        
         alp,
         lambda t, x, alp: jax_gG3(t, x, alp, amat),            
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     print(ret3x)
     
@@ -297,8 +298,8 @@ def compareSimBig():
 
     params = alp, t_final, n_div
         
-    stf_ode = ParametrizedStiefelODEBasicTest(
-        msf, MidPoint, static_pars=jnp.array([.1, .2]))
+    stf_ode = ParametrizedStiefelODEDemo(
+        msf, ImplicitMidPoint, static_pars=jnp.array([.1, .2]))
     
     x = msf.rand_point(key)
     dw = msf.rand_ambient(key)
@@ -354,7 +355,7 @@ def compareSimBig():
     xx0 = stf_ode.x_0(alp)
     print(cz(xx0.T@xx0 - jnp.eye(p)))
 
-    ret = stf_ode.da_vector_field_adjoint(t0, x, alp, dw)    
+    ret = stf_ode.da_vector_field_adj(t0, x, alp, dw)
     # print(jnp.sum(ret[1]*xi) - jnp.sum(stf_ode.dxa_vector_field(t0, x, alp, xi, dalp)[1]*dw))
     print(jnp.sum(ret*dalp) - jnp.sum(stf_ode.dxa_vector_field(t0, x, alp, xi, dalp)[2]*dw))
 
@@ -384,24 +385,26 @@ def compareSimBig():
     # stf_ode.man.kpp_inv_adj(ymu[:n, :], ymu[n:, :], alp, dymu2[:n, :], dymu2[n:, :])
     # print(jnp.sum(*dymu))
 
-    dymu_s2 = stf_ode.solve_F_ymu_adjoint(t0+h, h, y0,
-                                          ymu[:n, :], ymu[n:, :],
-                                          alp, dymu2[:n, :], dymu2[n:, :], n_inner)
+    dymu_s2 = stf_ode.solve_F_ymu_adj(t0+h, h, y0,
+                                      ymu[:n, :], ymu[n:, :],
+                                      alp, dymu2[:n, :], dymu2[n:, :], n_inner)
 
     print(jnp.sum(dymu_s2[0]*rhs[0]) + jnp.sum(dymu_s2[1]*rhs[1]))
     print(jnp.sum(dymu*dymu2))    
     
     # a_i, f_final2, path_sum2, tot_val, egf_alp2, dax0ai, egf_alp_tot2
+    ts = t0 + (t_final-t0)/n_div*jnp.arange(n_div+1)
+    
     val = stf_ode.integrate(
         alp, None,
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     retx = jax.jvp(lambda alp:
                    stf_ode.integrate(
                        alp, None,
                        lambda t, x, alp: jax_FG3(t, x, alp, amat),
-                       (t0, t_final, n_div, n_inner))[1],
+                       ts, n_inner)[1],
                    (alp,), (dalp,))
              
     print(retx[-1])
@@ -409,7 +412,7 @@ def compareSimBig():
     ret = stf_ode.adjoint_gradient(
         alp, None,
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     print(ret[-1].dot(dalp))
     
@@ -418,23 +421,26 @@ def compareSimBig():
         alp,
         lambda t, x, alp: jax_gG3(t, x, alp, amat),            
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     ret3x = jax.jvp(lambda alp:
                     stf_ode.integrate(
                         alp,
                         lambda t, x, alp: jax_gG3(t, x, alp, amat),
                         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-                        (t0, t_final, n_div, n_inner))[-1],
+                        ts, n_inner)[-1],
                   (alp,), (dalp,))[1]
 
     ret3 = stf_ode.adjoint_gradient(        
         alp,
         lambda t, x, alp: jax_gG3(t, x, alp, amat),            
         lambda t, x, alp: jax_FG3(t, x, alp, amat),
-        (t0, t_final, n_div, n_inner))
+        ts, n_inner)
 
     print(ret3x)
     
     print(ret3[-1].dot(dalp))
 
+if __name__ == '__main__':
+    compareSimBig()
+    compareSim()    

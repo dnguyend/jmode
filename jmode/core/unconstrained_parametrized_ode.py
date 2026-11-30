@@ -1,69 +1,72 @@
-"""Sphere with variable metric
-We propose a simple metric which is position dependent
-but Levi-Civita connection and projection are easy to compute
-"""
-from typing import Type, Callable, Any
+"""Unconstrained specialization of the parametrized ODE solver."""
+from collections.abc import Sequence
+from typing import Any, Callable
 
-from jax import jit, jvp, lax, vjp, Array
+from jax import Array, jit, lax
 import jax.numpy as jnp
-from ..manifolds.full_matrix import FullMatrix
 
-type Numeric = float | Array
+from .parametrized_ode import (
+    AdjointResult, IntegrationResult, Numeric, ParametrizedODE, PathPayoff,
+    PathReducer, PayoffWithGradient, Trajectory,
+)
 
 
-class UnconstrainedParametrizedODE():
-    """Parametrized SDE on a manifold.
-    """
-    def __init__(self, man: FullMatrix,
-                 ambient_integrator_class: Type,
-                 static_pars: list) -> None:
-        self.man = man
-        self.ambient_integrator = ambient_integrator_class(self)
-        self.static_pars = static_pars
+class UnconstrainedParametrizedODE(ParametrizedODE):
+    """Euclidean steps and adjoints with the shared time-grid integration loop."""
 
-    def name(self) -> str:
-        """ name of the manifold.
-        """
-        raise NotImplementedError
+    def initialize_mu(self) -> Array:
+        return jnp.empty((0,))
 
-    def x_0(self, alph: Array) -> Array:
-        """ initial point
-        """
-        raise NotImplementedError
+    def _advance(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
+                 alp, n_inner: int | Array) -> tuple[Array, Array]:
+        return self.forward_step(t0, t1 - t0, y0, y, alp, n_inner), mu
 
-    def vector_field(self, t: Numeric, x: Array, alp: Array) -> Array:
-        raise NotImplementedError
+    def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
+                            mu: Array, alp, rhs: Array, n_inner: int | Array) -> Array:
+        return self.solve_F_ymu_adj(t0, t1 - t0, y0, y, alp, rhs, n_inner)
 
-    @jit(static_argnums=(0,))
-    def da_x_0(self, alp: Array, dalp: Array) -> tuple[Array, Array]:
-        return jvp(self.x_0, (alp,), (dalp,))
+    def _project_adjoint(self, y: Array, covector: Array) -> Array:
+        return covector
 
-    @jit(static_argnums=(0,))
-    def da_x_0_T(self, alp: Array, b: Array) -> Array:
-        # return grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
-        return vjp(self.x_0, alp)[1](b)[0]
+    @staticmethod
+    def _time_grid(
+            ts: Array | Sequence[Numeric] | None, n_inner: int | Array | None,
+            params: Sequence[Numeric] | None,
+    ) -> tuple[Array, int | Array]:
+        """Accept an explicit grid or the original (t0, t_final, n_div, n_inner)."""
+        if params is not None:
+            if ts is not None or n_inner is not None:
+                raise TypeError("Supply either params or an explicit time grid and n_inner")
+            ts = params
+        if n_inner is None:
+            t0, t_final, n_div, n_inner = ts
+            ts = jnp.linspace(t0, t_final, n_div + 1)
+        return ts, n_inner
 
-    @jit(static_argnums=(0,))
-    def dxa_vector_field(self, t: Numeric, x: Array, alp: Array,
-                         dx: Array, dalp: Array) -> tuple[Array, Array, Array]:
-        return *jvp(lambda x: self.vector_field(t, x, alp), (x,), (dx,)), \
-            jvp(lambda alp: self.vector_field(t, x, alp), (alp,), (dalp,))[1]
+    def integrate[Params](
+            self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params],
+            ts: Array | Sequence[Numeric] | None = None, n_inner: int | Array | None = None,
+            quadrature: str = "right", *, params: Sequence[Numeric] | None = None,
+            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+    ) -> IntegrationResult | tuple[IntegrationResult, Trajectory]:
+        ts, n_inner = self._time_grid(ts, n_inner, params)
+        # Legacy callers can pass a traced iteration count under jax.jit.
+        return self._integrate_grid(
+            alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
+            store_trajectory=store_trajectory, path_reduce=path_reduce)
 
-    @jit(static_argnums=(0,))
-    def da_vector_field_adj(self, t: Numeric, x: Array,
-                            alp: Array, pp: Array) -> Array:
-        # return grad(lambda alp: self.man.inner_ambient(
-        #    self.vector_field(t, x, alp), a))(alp)
-        return vjp(lambda alp: self.vector_field(t, x, alp), alp)[1](pp)[0]
-
-    @jit(static_argnums=(0,))
-    def partial_x_vector_field_adj(
-            self, t: Numeric, x: Array, alp: Array, pp: Array) -> Array:
-        """
-        """
-        # return grad(lambda x: self.man.inner_ambient(
-        #    self.vector_field(t, x, alp), pp))(x)
-        return vjp(lambda x: self.vector_field(t, x, alp), x)[1](pp)[0]
+    def adjoint_gradient[Params](
+            self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params],
+            ts: Array | Sequence[Numeric] | None = None, n_inner: int | Array | None = None,
+            quadrature: str = "right", *, params: Sequence[Numeric] | None = None,
+            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+    ) -> AdjointResult[Params]:
+        ts, n_inner = self._time_grid(ts, n_inner, params)
+        return super().adjoint_gradient(
+            alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
+            store_trajectory=store_trajectory, path_reduce=path_reduce)
 
     def retractive_euler(self,
                          alp: Array,
@@ -115,7 +118,7 @@ class UnconstrainedParametrizedODE():
     @jit(static_argnums=(0,))
     def backward_step(
             self, tf: Numeric, h: Numeric, y0: Array, y: Array,
-            alp: Array, n_iters: int) -> tuple[Array, Array]:
+            alp: Array, n_iters: int) -> Array:
         abi = self.ambient_integrator
 
         def body_fn(_: Any, y0: Array) -> Array:
@@ -125,91 +128,6 @@ class UnconstrainedParametrizedODE():
 
         y0 = lax.fori_loop(0, n_iters, body_fn, y0)
         return y0
-
-    def adjoint_gradient(self, alp: Array,
-                         fg_path_pay_off: Callable[[Numeric, Array, Array],
-                                                   tuple[Numeric, Array, Array]] | None,
-                         fg_final_pay_off: Callable[[Numeric, Array, Array],
-                                                    tuple[Numeric, Array, Array]],
-                         params: tuple[Numeric, Numeric, int, int]) -> \
-            tuple[Array, Array, Numeric, Numeric, Numeric, Array,
-                  Array, Array, Array, Array]:
-        abi = self.ambient_integrator
-        man = self.man
-        t0, t_final, n_div, n_inner = params
-        h = t_final / n_div
-        y0 = self.x_0(alp)
-        y = y0.copy()
-
-        t = t0
-        for _ in range(n_div):
-            y, mu = self.forward_step(t, h, y0, y, mu, alp, n_inner)
-            y0 = y.copy()
-            t += h
-
-        f_final, egf_x, egf_alp0 = fg_final_pay_off(t, y, alp)
-        a_i = egf_x
-        y_final = y[...]
-        path_sum: Numeric = jnp.array(0.)
-        g_path_sum_a = jnp.zeros_like(alp)
-        g_phi_a = jnp.zeros_like(alp)
-
-        for i in range(n_div):
-            y0 = self.backward_step(t, h, y0, y, alp, n_inner)
-
-            if fg_path_pay_off:
-                # _, _, gvfa = self.dxa_vector_field_adjoint(t, y, alp, a_i)
-                f_path, eg_path_x, eg_path_a = fg_path_pay_off(t, y, alp)
-                g_path_sum_a += eg_path_a*h
-                path_sum += f_path*h
-
-                # g_path_sum_x += eg_path_x*h
-                # a_i = a_i+ eg_path_x*h
-                a_hat = self.solve_F_ymu_adj(
-                    t, h, y0, y, alp,
-                    a_i + eg_path_x*h, n_inner)[0]
-                a_i = a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat)
-                g_phi_a += h*abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
-            else:
-                a_hat = self.solve_F_ymu_adj(
-                    t, h, y0, y, alp,
-                    a_i, n_inner)[0]
-                a_i = a_hat + h*abi.Kx0_adj(t-h, h, y0, y, alp, a_hat)
-                g_phi_a += h*abi.Kalp_adj(t-h, h, y0, y, alp, a_hat)
-
-            y = y0.copy()
-            t -= h
-        egf_alp_tot = egf_alp0 + g_path_sum_a + g_phi_a + self.da_x_0_T(alp, a_i)
-        return y, y_final, f_final, path_sum, f_final+path_sum, egf_alp0, \
-            g_path_sum_a, g_phi_a, self.da_x_0_T(alp, a_i), egf_alp_tot
-
-    def integrate(self, alp: Array,
-                  fg_path_pay_off: Callable[[Numeric, Array, Array],
-                                            tuple[Numeric, Array, Array]] | None,
-                  fg_final_pay_off: Callable[[Numeric, Array, Array],
-                                             tuple[Numeric, Array, Array]],
-                  params: tuple[Numeric, Numeric, int, int]) ->\
-            tuple[Array, Numeric, Numeric, Numeric]:
-        # version with no fg_path_pay_off
-        t0, t_final, n_div, n_inner = params
-        h = t_final / n_div
-        y0 = self.x_0(alp)
-        y = y0.copy()
-
-        t = t0
-        path_sum: Numeric = 0.
-
-        for _ in range(n_div):
-            y = self.forward_step(t, h, y0, y, alp, n_inner)
-            if fg_path_pay_off:
-                f_path, _, _ = fg_path_pay_off(t+h, y, alp)
-                path_sum += f_path*h
-
-            y0 = y.copy()
-            t += h
-
-        f_final, _, _ = fg_final_pay_off(t, y, alp)
-        return y, f_final, path_sum, f_final+path_sum
 
     @jit(static_argnums=(0,))
     def solve_F_ymu_adj(
