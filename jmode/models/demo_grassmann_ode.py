@@ -1,33 +1,30 @@
-from functools import partial
+from typing import Type
 
-
-import jax
+from jax import jit, Array
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
 
-from jmode.utils.utils import (grand, sym, sym2)
+from ..manifolds.grassmann import Grassmann
+from ..core.parametrized_ode import ParametrizedODE
 
-from jmode.core.parametrized_ode import ParametrizedODE
-from jmode.manifolds.grassmann import Grassmann
+type Numeric = float | Array
 
 
-class ParametrizedGrassmannODEBasicTest(ParametrizedODE):
+class ParametrizedGrassmannODEDemo(ParametrizedODE):
     """
     simplest form:
     brownian + a base density A x
     """
-    def __init__(self, man, ambient_integrator, static_pars):
+    def __init__(self, man: Grassmann,
+                 ambient_integrator_class: Type,
+                 static_pars: list) -> None:
         n, p = man.shape
-        super().__init__(man, static_pars)
-        self.btpars = jnp.array([static_pars[0], static_pars[1]])
+        super().__init__(man, ambient_integrator_class, static_pars)
         self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
-    def bt(self, t):
-        return self.btpars[1]*t + self.btpars[0]
-
     def name(self):
-        return "ParametrizedGrassmannODEBasicTest"
+        return "ParametrizedGrassmannODEDemo"
 
+    @jit(static_argnums=(0,))    
     def _split_alpha(self, alp):
         n, p = self.man.shape
         # diagonal
@@ -36,29 +33,28 @@ class ParametrizedGrassmannODEBasicTest(ParametrizedODE):
         a_x = alp[4*n-2:].reshape(n, p)
         return a_drift_0, a_drift_1, a_x
 
+    @jit(static_argnums=(0,))    
     def x_0(self, alp):
         """ initial point
         """        
         _, _, a_x = self._split_alpha(alp)
         return self.man.approx_nearest(self.x_0_base + a_x)
 
-    def inner(self, t, x, alp, xi, eta):
-        """ Inner product
-        """
-        return 1/self.bt(t)*jnp.sum(xi*eta, axis=(0, 1))
-
+    @jit(static_argnums=(0,))    
     def _apply_alpha(self, t, x, a_drift_0, a_drift_1):
         n, p = self.man.shape
         ret = (a_drift_0 + t*a_drift_1)[:n][:, None]*x
         return ret + jnp.zeros((n, p)).at[:-1, :].set(
             (a_drift_0 + t*a_drift_1)[n:][:, None]*x[1:, :])
 
+    @jit(static_argnums=(0,))    
     def _apply_alpha_T_dx(self, t, pp, a_drift_0, a_drift_1):
         n, p = self.man.shape
         return (a_drift_0 + t*a_drift_1)[:n][:, None]*pp \
             + jnp.zeros((n, p)).at[1:, :].set(
                 pp[:-1, :]*((a_drift_0 + t*a_drift_1)[n:][:, None]))
 
+    @jit(static_argnums=(0,))    
     def _apply_alpha_T_da(self, t, x, pp):
         n, p = self.man.shape
         ret0 = jnp.concatenate([
@@ -70,10 +66,12 @@ class ParametrizedGrassmannODEBasicTest(ParametrizedODE):
             
         return jnp.concatenate([ret0, ret1, jnp.zeros(n*p)])
 
+    @jit(static_argnums=(0,))    
     def vector_field(self, t, x, alp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
-        return self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
+        return self.man.hproj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
 
+    @jit(static_argnums=(0,))    
     def da_x_0(self, alp, dalp):
         """ return jax.jvp(self.x_0, (alp,), (dalp,))[1]
         """
@@ -83,6 +81,7 @@ class ParametrizedGrassmannODEBasicTest(ParametrizedODE):
         ret = self.man.d_approx_nearest(self.x_0_base + a_x, da_x)
         return ret
 
+    @jit(static_argnums=(0,))    
     def da_x_0_T(self, alp, b):
         """ return jax.grad(lambda alp: jnp.sum(ftm_ode.x_0(alp)*b))(alp)
         """
@@ -90,130 +89,26 @@ class ParametrizedGrassmannODEBasicTest(ParametrizedODE):
         _, _, a_x = self._split_alpha(alp)
 
         q = self.x_0_base + a_x
-        ei, ev = jla.eigh(q.T@q)
-        c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
+        # ei, ev = jla.eigh(q.T@q)
+        # c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
         
-        return jnp.zeros_like(alp).at[4*n-2:].set((((b@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@c)@ev.T).reshape(-1))
-    
+        return jnp.zeros_like(alp).at[4*n-2:].set(self.man.d_approx_nearest_T(q, b).reshape(-1))
 
+    @jit(static_argnums=(0,))    
     def dxa_vector_field(self, t, x, alp, dx, dalp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         da_drift_0, da_drift_1, da_x = self._split_alpha(dalp)
         # (a_drift_0 + t*a_drift_1)[:, None]*x
-        val = self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
-        dvfx = self.man.d_aff_proj(x, dx, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
-            + self.man.aff_proj(x, self._apply_alpha(t, dx, a_drift_0, a_drift_1))
+        val = self.man.hproj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
+        dvfx = self.man.d_hproj(x, dx, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
+            + self.man.hproj(x, self._apply_alpha(t, dx, a_drift_0, a_drift_1))
 
-        dvfa = self.man.aff_proj(x, self._apply_alpha(t, x, da_drift_0, da_drift_1))
+        dvfa = self.man.hproj(x, self._apply_alpha(t, x, da_drift_0, da_drift_1))
         return val, dvfx, dvfa
 
-    def dxa_vector_field_adjoint(self, t, x, alp, pp):
+    @jit(static_argnums=(0,))    
+    def da_vector_field_adj(self, t, x, alp, pp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
-        val = self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
-        gradx = self.man.x_aff_proj(x, pp, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
-            + self._apply_alpha_T_dx(t, self.man.aff_proj(x, pp), a_drift_0, a_drift_1)
+        grada = self._apply_alpha_T_da(t, x, self.man.hproj_T(x, pp))
 
-        grada = self._apply_alpha_T_da(t, x, self.man.aff_proj_T(x, pp))
-
-        return val, self.man.aff_proj_T(x, gradx), grada
-
-    @partial(jax.jit, static_argnums=(0,))
-    def initialize_mu(self):
-        p = self.man.shape[1]
-        return jnp.zeros((p, p))
-
-    @partial(jax.jit, static_argnums=(0,))    
-    def dxa_vector_field_raw_adjoint(self, t, x, alp, pp):
-        a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
-        val = self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
-        return self.man.x_aff_proj(x, pp, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \
-            + self._apply_alpha_T_dx(t, self.man.aff_proj(x, pp), a_drift_0, a_drift_1)
-
-    def K(self, t, h, x0, x1, alp):
-        return 0.5 * (self.vector_field(t + h / 2, x0, alp)
-                          + self.vector_field(t +h / 2, x1, alp))
-
-    def Kx0(self, t, h, x0, x1, alp, dx0):
-        return 0.5 * self.dxa_vector_field(t + h / 2, x0, alp, dx0, jnp.zeros_like(alp))[1]
-        
-    def Kx1(self, t, h, x0, x1, alp, dx1):
-        return 0.5 *  self.dxa_vector_field(t + h / 2, x1, alp, dx1, jnp.zeros_like(alp))[1]
-
-    def Kalp(self, t, h, x0, x1, alp, dalp):
-        return 0.5 * (
-            self.dxa_vector_field(t + h / 2, x0, alp, jnp.zeros_like(x0), dalp)[1]
-            + self.dxa_vector_field(t + h / 2, x1, alp, jnp.zeros_like(x1), dalp)[1])
-
-    def Kx0_adjoint(self, t, h, x0, x1, alp, pp):
-        return 0.5 * self.dxa_vector_field_raw_adjoint(t + h / 2, x0, alp, pp)
-
-    def Kx1_adjoint(self, t, h, x0, x1, alp, pp):
-        return 0.5 * self.dxa_vector_field_raw_adjoint(t + h / 2, x1, alp, pp)
-
-    def Kalp_adjoint(self, t, h, x0, x1, alp, pp):
-        return 0.5*(self.dxa_vector_field_adjoint(t+h/2, x0, alp, pp)[2]
-                    + self.dxa_vector_field_adjoint(t+h/2, x1, alp, pp)[2])
-    
-    @partial(jax.jit, static_argnums=(0,))
-    def solve_kpp_inv_F_ymu_adjoint(self, t, h, y0, y, mu, alp, n_inner, ry, rmu):
-        mnf = self.man
-
-        ay = ry.copy()
-        amu = rmu.copy()
-
-        def cond_fn(carry):
-            _, _, i = carry
-            return i < n_inner
-
-        def body_fn(carry):
-            ay, amu, i = carry
-            amu = rmu
-            ay_CpTNTamu = ay - mnf.d_constraint_adj(
-                y, amu + mnf.n_func_adj(y, ay))
-            
-            ay = ry + mnf.d_n_func_adj(y, ay_CpTNTamu, mu) \
-                + h*self.Kx1_adjoint(t, h, y0, y, alp, ay_CpTNTamu)
-            return ay, amu, i + 1
-
-        ay, amu, _ = jax.lax.while_loop(cond_fn, body_fn, (ay, amu, 0))
-
-        return ay, amu
-
-    @partial(jax.jit, static_argnums=(0,))
-    def F_ymu(self, t, h, y0, y, mu, alp, n_inner, dymu):
-        """ directional derivative of ymu in direction dymu. F_ymu in the paper
-        True value y of forward_step is given
-        """
-        mnf = self.man
-        n, p = y0.shape
-        # y = ymu[:n, :]
-        # mu = ymu[n:, :]
-        dy = dymu[:n, :]
-        dmu = dymu[n:, :]
-        dalp = jnp.zeros_like(alp)
-        
-        # vf, dvfx, dvfa = self.dxa_vector_field(t+h/2, y, alp, dy, dalp)
-        diff = y - mnf.n_func(y, mu) - y0 - h*self.K(t, h, y0, y, alp)
-        diff1 = mnf.constraint(y)
-
-        d_diff = dy - mnf.d_n_func(y, dy, mu) - mnf.n_func(y, dmu) \
-            - h*self.Kx1(t, h, y0, y, alp, dy)
-        d_diff1 = mnf.d_constraint(y, dy)
-        
-        return jnp.concatenate([diff, diff1], axis=0), \
-            jnp.concatenate([d_diff, d_diff1], axis=0)
-    
-
-    @partial(jax.jit, static_argnums=(0,))
-    def solve_F_ymu_adjoint(self, tf, h, y0, y, mu, alp, n_inner, ry, rmu):
-        """ 
-        """
-        # n, p = y0.shape
-        # ymu = jnp.concatenate([y, mu], axis=0)
-        # aiz = jnp.concatenate([ai, jnp.zeros((p, p))], axis=0)
-        return self.man.kpp_inv_adj(
-            y, mu,
-            *self.solve_kpp_inv_F_ymu_adjoint(tf-h, h, y0, y, mu, alp, n_inner, ry, rmu))
-    
-    
-
+        return grada

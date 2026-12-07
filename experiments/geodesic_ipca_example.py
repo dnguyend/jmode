@@ -5,7 +5,7 @@ from jax import random, jvp, grad, jit
 from jax.scipy.linalg import expm
 
 import optax
-from jmode.models.mid_point import MidPoint
+from jmode.core.mid_point import ImplicitMidPoint
 
 from jmode.utils.random import RandomKey
 from jmode.utils.utils import sym
@@ -256,7 +256,7 @@ def test():
     n_inner = 10
     extra_cfg = (t0, t_final, n_div, n_inner)
 
-    ode = FactorGeodesicODE(mnf, MidPoint, (w0,))
+    ode = FactorGeodesicODE(mnf, ImplicitMidPoint, (w0,))
 
     alp = key.randn((n+1)*2*p)
     # 4. Bind a single optimizer to the joint container
@@ -285,10 +285,6 @@ def test():
                           ts, n_inner)
 
     alp1 = alp + dlt*dalp
-    # nnx.update(alp1, jax.tree.map(lambda a, b: a+dlt*b, nnx.state(alp),
-    #                              nnx.state(dalp)))
-
-    # print(ode.man.d_approx_nearest(alp.ambient_x_0(), jax.jvp(lambda alp: alp.ambient_x_0(), (alp,), (dalp,))[1])[1])
     print((ode.x_0(alp1) - ode.x_0(alp))/dlt)
     print(ode.da_x_0(alp, dalp)[1])
 

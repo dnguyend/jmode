@@ -6,20 +6,21 @@ import jax.numpy as jnp
 import jax.numpy.linalg as jla
 
 from ..core.unconstrained_parametrized_ode import UnconstrainedParametrizedODE
+from ..manifolds.full_matrix import FullMatrix
 
 
-class ParametrizedFullMatrixODEBasic(UnconstrainedParametrizedODE):
+class ParametrizedFullMatrixODEDemo(UnconstrainedParametrizedODE):
     """
     simplest form:
     a base density A x
     """
-    def __init__(self, man, static_pars):
+    def __init__(self, man: FullMatrix, ambient_integrator_class: Type, static_pars: list) -> None:
         n, p = man.shape
-        super().__init__(man, static_pars)
+        super().__init__(man, ambient_integrator_class, static_pars)
         self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def name(self):
-        return "ParametrizedFullMatrixSDEBasic"
+        return "ParametrizedFullMatrixODEDemo"
 
     def _split_alpha(self, alp):
         n, p = self.man.shape

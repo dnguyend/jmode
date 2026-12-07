@@ -1,10 +1,8 @@
 from typing import Type
 
-
 from jax import jit, Array
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-
 
 from ..manifolds.stiefel import Stiefel
 
@@ -26,7 +24,7 @@ class ParametrizedStiefelODEDemo(ParametrizedODE):
         self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def name(self) -> str:
-        return "ParametrizedStiefelODEBasicTest"
+        return "ParametrizedStiefelODEDemo"
 
     @jit(static_argnums=(0,))
     def _split_alpha(self, alp: Array) -> tuple[Array, Array, Array]:
@@ -112,13 +110,13 @@ class ParametrizedStiefelODEDemo(ParametrizedODE):
         return val, dvfx, dvfa
 
     @jit(static_argnums=(0,))
-    def da_vector_field_adjoint(self, t: Numeric, x: Array,
-                                alp: Array, pp: Array) -> Array:
+    def da_vector_field_adj(self, t: Numeric, x: Array,
+                            alp: Array, pp: Array) -> Array:
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         return self._apply_alpha_T_da(t, x, self.man.aff_proj_T(x, pp))
 
     @jit(static_argnums=(0,))
-    def partial_x_vector_field_adjoint(
+    def partial_x_vector_field_adj(
             self, t: Numeric, x: Array, alp: Array, pp: Array) -> Array:
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         return self.man.x_aff_proj(x, pp, self._apply_alpha(t, x, a_drift_0, a_drift_1)) \

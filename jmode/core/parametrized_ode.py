@@ -1,18 +1,91 @@
-"""Sphere with variable metric
-We propose a simple metric which is position dependent
-but Levi-Civita connection and projection are easy to compute
-"""
-from typing import Type, Callable, Any
-from jax import jit, jvp, vjp, lax, Array
+"""Integration and discrete adjoints for parametrized ODEs."""
+from __future__ import annotations
+from typing import Type, Callable, NamedTuple
+from jax import eval_shape, jit, jvp, vjp, lax, tree, value_and_grad, Array
+from jax.core import Tracer
 
 import jax.numpy as jnp
 from ..manifolds.global_manifold import GlobalManifold
-
+from .quadrature import integration_weights
 
 type Numeric = float | Array
+type Payoff[Params] = Callable[[Numeric, Array, Params], Numeric]
+type PayoffWithGradient[Params] = Callable[[Numeric, Array, Params], tuple[Numeric, Array, Params]]
+type PathPayoff[Params] = Callable[[Numeric, Array, Params], Numeric | tuple[Numeric, Array, Params]]
+type PathReducer = Callable[[Array], Numeric]
+type Trajectory = tuple[Array, Array]
+type IntegrationResult = tuple[Array, Numeric, Array, Numeric]
+type AdjointResult[Params] = tuple[
+    Array, Array, Numeric, Array, Numeric, Params, Params, Params, Params, Params
+]
+type _AdjointCarry[GradientState] = tuple[Array, Array, GradientState, GradientState]
 
 
-def checkpoint_grid(n_steps, r):
+class ForwardTolerances(NamedTuple):
+    """Absolute infinity-norm tolerances for the two forward residuals."""
+
+    step: Numeric
+    constraint: Numeric
+
+
+class StepConvergenceError(RuntimeError):
+    """A forward step failed to satisfy its primal equations."""
+
+    def __init__(self, status: ForwardStatus):
+        self.status = status
+        super().__init__(
+            f"Forward step {int(status.step)} on [{float(status.t0):.16g}, "
+            f"{float(status.t1):.16g}] failed after {int(status.iterations)} iterations. "
+            f"Step residual {float(status.step_residual):.6g} "
+            f"(tolerance {float(status.step_tol):.6g}), "
+            f"constraint residual {float(status.constraint_residual):.6g} "
+            f"(tolerance {float(status.constraint_tol):.6g}), finite={bool(status.finite)}."
+        )
+
+
+class ForwardStatus(NamedTuple):
+    """First failed step (one-based), or step 0 and the last accepted diagnostics."""
+
+    step: Array
+    t0: Array
+    t1: Array
+    step_residual: Array
+    constraint_residual: Array
+    step_tol: Array
+    constraint_tol: Array
+    iterations: Array
+    finite: Array
+
+    @property
+    def ok(self) -> Array:
+        return self.step == 0
+
+    def raise_if_failed(self) -> None:
+        """Inspect the status at the Python boundary, outside JAX transformations."""
+        if int(self.step) != 0:
+            raise StepConvergenceError(self)
+
+
+type _ForwardCarry = tuple[Array, Array, Array, Numeric | None, ForwardStatus]
+
+
+def _forward_result(result, status: ForwardStatus):
+    if not isinstance(status.step, Tracer):
+        status.raise_if_failed()
+    return result
+
+
+def _invalid_result(value):
+    fill = jnp.nan if jnp.issubdtype(value.dtype, jnp.inexact) else 0
+    return jnp.full_like(value, fill)
+
+
+def _after_forward(status: ForwardStatus, evaluate):
+    """Skip evaluation on a failed grid and invalidate the numerical result."""
+    return lax.cond(status.ok, evaluate, lambda: tree.map(_invalid_result, eval_shape(evaluate)))
+
+
+def checkpoint_grid(n_steps: int, r: int) -> list[int]:
     """Return increasing checkpoint indices, including 0 and N.
 
     Example: checkpoint_grid(30, 2) -> [0, 6, 13, 19, 24, 28, 30].
@@ -38,9 +111,7 @@ def checkpoint_grid(n_steps, r):
 
 
 class ParametrizedODE():
-    """Parametrized SDE on a manifold.
-    man must be of type global_manifold
-    """
+    """Parametrized ODE with constrained steps on a manifold."""
     def __init__(self, man: GlobalManifold,
                  ambient_integrator_class: Type,
                  static_pars: list) -> None:
@@ -96,22 +167,103 @@ class ParametrizedODE():
     def initialize_mu(self) -> Array:
         return self.man.zeros_coshape()
 
-    @jit(static_argnums=(0,))
-    def forward_step(self, t0: Numeric, t1: Numeric, y0: Array,
-                     y: Array, mu: Array, alp: Array, n_iters: int) -> tuple[Array, Array]:
-        man = self.man
-        abi = self.ambient_integrator
+    def _advance(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
+                 alp, n_inner: int | Array) -> tuple[Array, Array, Array]:
+        """Run the quasi-Newton iteration for a candidate endpoint."""
+        h = t1 - t0
 
-        def body_fn(_: Any, carry: tuple[Array, Array]) -> tuple[Array, Array]:
+        def body_fn(_, carry):
             y, mu = carry
-            diff = y - man.n_func(y, mu) - y0 - (t1-t0) * abi.K(t0, t1-t0, y0, y, alp)
-            diff1 = man.constraint(y)
-            dmu = man.d_constraint(y, diff) - diff1
-            dy = -diff + man.n_func(y, dmu)
+            dy, dmu = self._forward_update(t0, h, y0, y, mu, alp)
             return y + dy, mu + dmu
 
-        y, mu = lax.fori_loop(0, n_iters, body_fn, (y, mu))
-        return y, mu
+        y, mu = lax.fori_loop(0, n_inner, body_fn, (y, mu))
+        return y, mu, jnp.maximum(0, jnp.asarray(n_inner, dtype=jnp.int32))
+
+    def _forward_residuals(self, t: Numeric, h: Numeric, y0: Array, y: Array,
+                           mu: Array, alp) -> tuple[Array, Array]:
+        residual = y - self.man.n_func(y, mu) - y0 - h * self.ambient_integrator.K(t, h, y0, y, alp)
+        return residual, self.man.constraint(y)
+
+    def _forward_update(self, t: Numeric, h: Numeric, y0: Array, y: Array,
+                        mu: Array, alp) -> tuple[Array, Array]:
+        diff, constraint = self._forward_residuals(t, h, y0, y, mu, alp)
+        dmu = self.man.d_constraint(y, diff) - constraint
+        return -diff + self.man.n_func(y, dmu), dmu
+
+    @staticmethod
+    def _initial_forward_status(t0: Numeric, y0: Array,
+                                tolerances: ForwardTolerances | None) -> ForwardStatus:
+        dtype = y0.real.dtype
+        if tolerances is None:
+            default = max(1e-10, 32 * float(jnp.finfo(dtype).eps))
+            tolerances = ForwardTolerances(default, default)
+        step_tol, constraint_tol = (jnp.asarray(tol, dtype=dtype) for tol in tolerances)
+        zero = jnp.zeros((), dtype=dtype)
+        time = jnp.asarray(t0)
+        return ForwardStatus(jnp.int32(0), time, time, zero, zero, step_tol, constraint_tol,
+                             jnp.int32(0), jnp.bool_(True))
+
+    def _check_forward_step(self, i: Array, t0: Numeric, t1: Numeric, y0: Array,
+                            y: Array, mu: Array, alp, iterations: Array,
+                            status: ForwardStatus) -> ForwardStatus:
+        step, constraint = self._forward_residuals(t0, t1 - t0, y0, y, mu, alp)
+        step_norm = jnp.max(jnp.abs(step), initial=0).astype(status.step_tol.dtype)
+        constraint_norm = jnp.max(jnp.abs(constraint), initial=0).astype(status.constraint_tol.dtype)
+        finite = (jnp.isfinite(y).all() & jnp.isfinite(mu).all()
+                  & jnp.isfinite(step_norm) & jnp.isfinite(constraint_norm))
+        accepted = finite & (step_norm <= status.step_tol) & (constraint_norm <= status.constraint_tol)
+        return ForwardStatus(jnp.where(accepted, jnp.int32(0), i), jnp.asarray(t0), jnp.asarray(t1),
+                             step_norm, constraint_norm, status.step_tol, status.constraint_tol,
+                             iterations, finite)
+
+    def _grid_step(self, i: Array, t0: Numeric, t1: Numeric, carry: _ForwardCarry,
+                   alp, n_inner: int | Array, path_payoff, weight: Array | None) -> _ForwardCarry:
+        y0, y, mu, path_sum, status = carry
+
+        def advance():
+            next_y, next_mu, iterations = self._advance(t0, t1, y0, y, mu, alp, n_inner)
+            checked = self._check_forward_step(i, t0, t1, y0, next_y, next_mu, alp, iterations, status)
+            next_path = path_sum
+            if path_payoff is not None:
+                next_path = lax.cond(checked.ok,
+                                     lambda: path_sum + weight * path_payoff(t1, next_y, alp),
+                                     lambda: path_sum)
+            accepted_y = jnp.where(checked.ok, next_y, y0)
+            return accepted_y, accepted_y, jnp.where(checked.ok, next_mu, mu), next_path, checked
+
+        return lax.cond(status.ok, advance, lambda: carry)
+
+    def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
+                            mu: Array, alp, rhs: Array, n_inner: int | Array) -> Array:
+        return self.solve_F_ymu_adj(
+            t1, t1 - t0, y0, y, mu, alp, rhs, jnp.zeros_like(mu), n_inner)[0]
+
+    def _project_adjoint(self, y: Array, covector: Array) -> Array:
+        return self.man.aff_proj_T(y, covector)
+
+    def forward_step(self, t0: Numeric, t1: Numeric, y0: Array,
+                     y: Array, mu: Array, alp: Array, n_iters: int, *,
+                     forward_tolerances: ForwardTolerances | None = None) -> tuple[Array, Array]:
+        """Return the accepted endpoint and multiplier, or raise in Python.
+
+        Under JIT, failed floating-point results are NaN. Use
+        ``forward_step_with_status`` for diagnostics under JIT.
+        """
+        return _forward_result(*self.forward_step_with_status(
+            t0, t1, y0, y, mu, alp, n_iters, forward_tolerances=forward_tolerances))
+
+    @jit(static_argnums=(0,))
+    def forward_step_with_status(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
+                                 mu: Array, alp, n_iters: int | Array, *,
+                                 forward_tolerances: ForwardTolerances | None = None,
+                                 ) -> tuple[tuple[Array, Array], ForwardStatus]:
+        """Return the step result and a convergence status usable under JIT."""
+        y, mu, iterations = self._advance(t0, t1, y0, y, mu, alp, n_iters)
+        initial = self._initial_forward_status(t0, y0, forward_tolerances)
+        status = self._check_forward_step(jnp.int32(1), t0, t1, y0, y, mu, alp, iterations, initial)
+        return (jnp.where(status.ok, y, _invalid_result(y)),
+                jnp.where(status.ok, mu, _invalid_result(mu))), status
 
     @jit(static_argnums=(0,))
     def backward_step(
@@ -132,223 +284,438 @@ class ParametrizedODE():
         y0, mu = lax.fori_loop(0, n_iters, body_fn, (y0, mu))
         return y0, mu
 
-    @jit(static_argnames=("self"))
-    def bad_forward_segment(self, y0, mu0, alp, ts, a, b, save_keys, n_inner):
-        # keys contains unique, increasing, 1-based step numbers.
-        # Requires at least one key.
-        n_keys = save_keys.shape[0]
-        saved = (jnp.zeros((n_keys,) + (y0.shape)),
-                 jnp.zeros((n_keys,) + (mu0.shape)))
-
-        def body(i, carry):
-            y0, mu0, saved, next_key = carry
-            y, mu = self.forward_step(
-                ts[i-1], ts[i], y0, y0[...], mu0[...], alp, n_inner)
-
-            position = jnp.minimum(next_key, save_keys.shape[0] - 1)
-            keep = (next_key < save_keys.shape[0]) & (i + 1 == save_keys[position])
-
-            saved = lax.cond(
-                keep,
-                lambda buf: (buf[0].at[position].set((y)),
-                             buf[1].at[position].set((mu))),
-                lambda buf: buf,
-                saved,
-            )
-            return y, mu, saved, next_key + keep.astype(jnp.int32)
-
-        _, _, saved, _ = lax.fori_loop(
-            a, b, body, (y0, mu0, saved, jnp.int32(0))
-        )
-        return saved
-
-    @jit(static_argnames=("self", "n_inner", "initially_saved"))
-    def forward_segment(
-            self, ts, y0, y, mu, alp, n_inner, initially_saved=()):
-        n_steps = len(ts) - 1
-
+    def forward_segment[Params](
+            self, ts: Array, y0: Array, y: Array, mu: Array, alp: Params,
+            n_inner: int | Array, initially_saved: tuple[int, ...] = (), *,
+            path_payoff: Payoff[Params] | None = None, weights: Array | None = None,
+            path_sum: Numeric | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> dict[int, tuple[Array, Array]] | tuple[dict[int, tuple[Array, Array]], Numeric | None]:
         # Always save the initial and final states
-        indices = sorted((set(initially_saved) | {n_steps}) - {0})
+        indices = sorted((set(initially_saved) | {len(ts) - 1}) - {0})
+        (states, multipliers), path_sum, status = self._forward_checkpoints(
+            ts, y0, y, mu, alp, n_inner, jnp.asarray(indices, dtype=jnp.int32),
+            path_payoff=path_payoff, weights=weights, path_sum=path_sum,
+            forward_tolerances=forward_tolerances)
+        saved = {index: (states[i], multipliers[i]) for i, index in enumerate((0, *indices))}
+        result = saved if path_payoff is None else (saved, path_sum)
+        return _forward_result(_after_forward(status, lambda: result), status)
 
-        saved = {0: (y0, mu)}
+    @jit(static_argnames=("self", "path_payoff"))
+    def _forward_checkpoints[Params](
+            self, ts: Array, y0: Array, y: Array, mu: Array, alp: Params,
+            n_inner: int | Array, ends: Array, *,
+            path_payoff: Payoff[Params] | None = None, weights: Array | None = None,
+            path_sum: Numeric | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> tuple[Trajectory, Numeric | None, ForwardStatus]:
+        """Save the initial state and each interval endpoint in stacked arrays."""
+        status = self._initial_forward_status(ts[0], y0, forward_tolerances)
+        if ends.shape[0] == 0:
+            return (y0[None], mu[None]), path_sum, status
 
-        def body(i, state):
-            y0, y, mu = state
+        def body(i: Array, state: _ForwardCarry) -> _ForwardCarry:
+            weight = None if path_payoff is None else weights[i + 1]
+            return self._grid_step(i + 1, ts[i], ts[i + 1], state, alp, n_inner, path_payoff, weight)
 
-            y, mu = self.forward_step(
-                ts[i], ts[i+1], y0, y, mu, alp, n_inner
-            )
-
-            return y[...], y, mu
-
-        state = (y0, y, mu)
-        start = 0
-
-        for end in indices:
+        def segment(
+                carry: tuple[Array, _ForwardCarry], end: Array,
+        ) -> tuple[tuple[Array, _ForwardCarry], tuple[Array, Array]]:
+            start, state = carry
             state = lax.fori_loop(start, end, body, state)
-            saved[end] = (state[1], state[2])
-            start = end
+            return (end, state), (state[1], state[2])
 
-        return saved
+        (_, final), (states, multipliers) = lax.scan(
+            segment, (jnp.zeros((), dtype=ends.dtype), (y0, y, mu, path_sum, status)), ends)
+        return (jnp.concatenate((y0[None], states)),
+                jnp.concatenate((mu[None], multipliers))), final[3], final[4]
     
-    def adjoint_gradient(self, alp: Array,
-                         fg_path_pay_off: Callable[[Numeric, Array, Array],
-                                                   tuple[Numeric, Array, Array]] | None,
-                         fg_final_pay_off: Callable[[Numeric, Array, Array],
-                                                    tuple[Numeric, Array, Array]],
-                         ts: Array, n_inner: int) -> \
-            tuple[Array, Array, Numeric, Numeric, Numeric, Array,
-                  Array, Array, Array, Array]:
+    def _gradient_state(self, gradient):
+        """Expose the numerical leaves used to accumulate parameter gradients."""
+        return gradient
+
+    def _gradient_from_state(self, alp, state):
+        """Return the accumulated leaves in the caller's parameter representation."""
+        return state
+
+    def _adjoint_result_state(self, y_final: Array, initial_adjoint: Array) -> Array:
+        return y_final
+
+    @staticmethod
+    def _path_weights(ts: Array, quadrature: str, has_path_payoff: bool) -> tuple[Array, bool]:
+        """Return the node weights and whether to evaluate the initial payoff."""
+        if not has_path_payoff or len(ts) <= 1:
+            return jnp.zeros_like(ts), False
+
+        method = quadrature.lower().replace("-", "").replace("_", "")
+        if method in ("right", "riemann"):
+            return jnp.zeros_like(ts).at[1:].set(jnp.diff(ts)), False
+
+        return integration_weights(len(ts) - 1, ts[0], ts[-1], method), True
+
+    @staticmethod
+    def _initial_path_integral[Params](
+            path_payoff: Payoff[Params], t0: Numeric, x0: Array, alp: Params,
+            weights: Array, include_initial: bool,
+    ) -> Array:
+        if include_initial:
+            value = jnp.asarray(path_payoff(t0, x0, alp))
+        else:
+            value = eval_shape(path_payoff, t0, x0, alp)
+        initial = jnp.zeros(value.shape, dtype=jnp.result_type(x0, weights, value.dtype))
+        return initial + weights[0] * value if include_initial else initial
+
+    def _weighted_path_payoff[Params](
+            self, path_payoff: PathPayoff[Params], t: Numeric, x: Array, alp: Params,
+            weight: Array, path_cotangent: Array | None,
+    ) -> tuple[Numeric, Array, object]:
+        if path_cotangent is None:
+            value, dx, dalp = path_payoff(t, x, alp)
+            return value * weight, dx * weight, tree.map(
+                lambda grad: weight * grad, self._gradient_state(dalp))
+        # The unreduced integral is already available from the forward pass.
+        value, pullback = vjp(lambda x, alp: jnp.asarray(path_payoff(t, x, alp)), x, alp)
+        cotangent = path_cotangent.astype(jnp.result_type(weight, value))
+        dx, dalp = pullback((weight * cotangent).astype(value.dtype))
+        return 0.0, dx, self._gradient_state(dalp)
+
+    def _adjoint_step[Params, GradientState](
+            self, carry: _AdjointCarry[GradientState], y0: Array, y1: Array, mu1: Array,
+            t0: Numeric, t1: Numeric, weight: Array, alp: Params, n_inner: int | Array,
+            fg_path_pay_off: PathPayoff[Params] | None, path_cotangent: Array | None = None,
+    ) -> _AdjointCarry[GradientState]:
+        a_i, path_sum, g_path_sum_a, g_phi_a = carry
+        h = t1 - t0
         abi = self.ambient_integrator
-        man = self.man
+        if fg_path_pay_off is not None:
+            f_path, eg_path_x, eg_path_a = self._weighted_path_payoff(
+                fg_path_pay_off, t1, y1, alp, weight, path_cotangent)
+            path_sum = path_sum + f_path
+            g_path_sum_a = tree.map(lambda total, grad: total + grad, g_path_sum_a, eg_path_a)
+            a_i = a_i + eg_path_x
+
+        a_hat = self._solve_step_adjoint(t0, t1, y0, y1, mu1, alp, a_i, n_inner)
+        a_i = self._project_adjoint(y0, a_hat + h * abi.Kx0_adj(t0, h, y0, y1, alp, a_hat))
+        step_gradient = abi.Kalp_adj(t0, h, y0, y1, alp, a_hat)
+        g_phi_a = tree.map(lambda total, grad: total + h * grad,
+                           g_phi_a, self._gradient_state(step_gradient))
+        return a_i, path_sum, g_path_sum_a, g_phi_a
+
+    @jit(static_argnames=("self", "fg_path_pay_off"))
+    def _adjoint_trajectory[Params, GradientState](
+            self, carry: _AdjointCarry[GradientState], y0: Array, trajectory: Trajectory,
+            ts: Array, weights: Array, alp: Params, n_inner: int | Array,
+            fg_path_pay_off: PathPayoff[Params] | None, path_cotangent: Array | None = None,
+    ) -> _AdjointCarry[GradientState]:
+        states, multipliers = trajectory
+        n_steps = states.shape[0]
+        if n_steps == 0:
+            return carry
+
+        def step(i: Array, carry: _AdjointCarry[GradientState]) -> _AdjointCarry[GradientState]:
+            j = n_steps - 1 - i
+            previous = lax.cond(j == 0, lambda: y0, lambda: states[j - 1])
+            return self._adjoint_step(carry, previous, states[j], multipliers[j],
+                                      ts[j], ts[j + 1], weights[j + 1], alp, n_inner,
+                                      fg_path_pay_off, path_cotangent)
+
+        return lax.fori_loop(0, n_steps, step, carry)
+
+    @jit(static_argnames=("self", "max_interval", "fg_path_pay_off"))
+    def _adjoint_checkpoints[Params, GradientState](
+            self, carry: _AdjointCarry[GradientState], checkpoints: Trajectory,
+            indices: Array, max_interval: int, ts: Array, weights: Array, alp: Params,
+            n_inner: int | Array, fg_path_pay_off: PathPayoff[Params] | None,
+            path_cotangent: Array | None,
+    ) -> _AdjointCarry[GradientState]:
+        """Replay one checkpoint interval at a time into a reusable work buffer."""
+        states, multipliers = checkpoints
+        n_intervals = indices.shape[0] - 1
+        if n_intervals == 0:
+            return carry
+
+        # The checkpoint grid ends in a single step. Taking it before the loop
+        # lets the accumulator dtypes promote once for mixed-precision inputs.
+        carry = self._adjoint_step(carry, states[-2], states[-1], multipliers[-1],
+                                  ts[-2], ts[-1], weights[-1], alp, n_inner,
+                                  fg_path_pay_off, path_cotangent)
+        if n_intervals == 1:
+            return carry
+
+        buffer_size = max_interval + 1
+        state_buffer = jnp.empty((buffer_size, *states.shape[1:]), dtype=states.dtype)
+        multiplier_buffer = jnp.empty((buffer_size, *multipliers.shape[1:]), dtype=multipliers.dtype)
+
+        def segment(
+                i: Array, loop_state: tuple[_AdjointCarry[GradientState], Array, Array],
+        ) -> tuple[_AdjointCarry[GradientState], Array, Array]:
+            carry, state_buffer, multiplier_buffer = loop_state
+            interval = n_intervals - 1 - i
+            start = indices[interval]
+            length = indices[interval + 1] - start
+            state_buffer = state_buffer.at[0].set(states[interval]).at[length].set(states[interval + 1])
+            multiplier_buffer = multiplier_buffer.at[0].set(multipliers[interval])
+            multiplier_buffer = multiplier_buffer.at[length].set(multipliers[interval + 1])
+
+            def replay(j: Array, buffers: tuple[Array, Array]) -> tuple[Array, Array]:
+                ys, mus = buffers
+                previous = ys[j - 1]
+                k = start + j
+                # The original pass already accepted this step. Replay the same iteration.
+                y, mu, _ = self._advance(ts[k - 1], ts[k], previous, previous, mus[j - 1], alp, n_inner)
+                return ys.at[j].set(y), mus.at[j].set(mu)
+
+            ys, mus = lax.fori_loop(1, length, replay, (state_buffer, multiplier_buffer))
+
+            def backward(j: Array, carry: _AdjointCarry[GradientState]) -> _AdjointCarry[GradientState]:
+                step = length - 1 - j
+                k = start + step
+                return self._adjoint_step(carry, ys[step], ys[step + 1], mus[step + 1],
+                                          ts[k], ts[k + 1], weights[k + 1], alp, n_inner,
+                                          fg_path_pay_off, path_cotangent)
+
+            return lax.fori_loop(0, length, backward, carry), ys, mus
+
+        return lax.fori_loop(1, n_intervals, segment, (carry, state_buffer, multiplier_buffer))[0]
+
+    def adjoint_gradient[Params](
+            self, alp: Params,
+            fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params],
+            ts: Array, n_inner: int | Array, quadrature: str = "right", *,
+            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> AdjointResult[Params]:
+        """Differentiate the objective computed by integrate with the same quadrature.
+
+        With ``store_trajectory=True``, save the full forward trajectory.
+        The default uses checkpoints and a reusable buffer for one interval.
+        Both modes run the adjoint sweep in compiled loops.
+
+        With ``path_reduce``, the path callback returns just the integrand.
+        The reducer maps its (possibly vector-valued) integral to a scalar.
+        Return the unreduced integral in slot 4 and the total scalar objective
+        in slot 5. Apply the reducer's pullback in a single adjoint sweep.
+
+        Raises ``StepConvergenceError`` for a failed forward grid in Python.
+        Under JIT, a failed grid returns NaNs in floating-point outputs. Use
+        ``adjoint_gradient_with_status`` to retrieve diagnostics.
+        """
+        return _forward_result(*self.adjoint_gradient_with_status(
+            alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
+            store_trajectory=store_trajectory, path_reduce=path_reduce,
+            forward_tolerances=forward_tolerances))
+
+    @jit(static_argnames=("self", "fg_path_pay_off", "fg_final_pay_off",
+                          "quadrature", "store_trajectory", "path_reduce"))
+    def adjoint_gradient_with_status[Params](
+            self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params], ts: Array, n_inner: int | Array,
+            quadrature: str = "right", *, store_trajectory: bool = False,
+            path_reduce: PathReducer | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> tuple[AdjointResult[Params], ForwardStatus]:
+        """Return the usual adjoint result and status. On failure the adjoint is skipped."""
+        if path_reduce is not None and fg_path_pay_off is None:
+            raise ValueError("path_reduce requires a path payoff")
         y0 = self.x_0(alp)
-        y = y0[...]
-        mu = self.initialize_mu()
+        weights, include_initial = self._path_weights(
+            ts, quadrature, fg_path_pay_off is not None)
+        if store_trajectory:
+            y_final, path_integral, trajectory, status = self._forward_grid(
+                y0, alp, fg_path_pay_off, ts, n_inner, weights, include_initial,
+                store_trajectory=True, path_reduce=path_reduce, forward_tolerances=forward_tolerances)
+        else:
+            cpts = checkpoint_grid(ts.shape[0] - 1, 1)
+            indices = jnp.asarray(cpts, dtype=jnp.int32)
+            checkpoint_path = fg_path_pay_off if path_reduce is not None else None
+            initial_path = None
+            if checkpoint_path is not None:
+                initial_path = self._initial_path_integral(checkpoint_path, ts[0], y0, alp, weights, include_initial)
+            checkpoints, path_integral, status = self._forward_checkpoints(
+                ts, y0, y0, self.initialize_mu(), alp, n_inner, indices[1:],
+                path_payoff=checkpoint_path, weights=weights, path_sum=initial_path,
+                forward_tolerances=forward_tolerances)
+            y_final = checkpoints[0][-1]
 
-        r = 1
-        n_steps = ts.shape[0]-1
-        cpts = checkpoint_grid(n_steps, 1)
-        initially_saved = tuple(sorted(
-            (set(cpts) | set(range(max(0, n_steps - r), n_steps))) &
-            set(range(1, n_steps+1))))
-        saved = self.forward_segment(
-            ts, y0, y, mu, alp, n_inner, initially_saved)
-        """
-        saved = {0: (y0, mu)}
-        for i in range(1, n_steps+1):
-            y, mu = self.forward_step(ts[i-1], ts[i], y0, y, mu, alp, n_inner)
-            if i in initially_saved:
-                saved[i] = (y, mu)
-            y0 = y[...]
-        """
+        def reverse():
+            path_cotangent = None
+            if path_reduce is not None:
+                reduced_path, path_cotangent = value_and_grad(path_reduce)(path_integral)
+            f_final, a_i, egf_alp0 = fg_final_pay_off(ts[-1], y_final, alp)
+            path_sum = jnp.zeros((), dtype=jnp.result_type(y0, ts, weights))
+            zero_gradient = tree.map(jnp.zeros_like, self._gradient_state(alp))
+            g_path_sum_a = zero_gradient
 
-        y_final = saved[n_steps][0]
-        f_final, egf_x, egf_alp0 = fg_final_pay_off(ts[-1], y_final, alp)
-        a_i = egf_x
-        # y_final = y[...]
-        path_sum: Numeric = jnp.array(0.)
-        g_path_sum_a = jnp.zeros_like(alp)
-        g_phi_a = jnp.zeros_like(alp)
+            if fg_path_pay_off is not None and include_initial:
+                f_path, eg_path_x0, g_path_sum_a = self._weighted_path_payoff(
+                    fg_path_pay_off, ts[0], y0, alp, weights[0], path_cotangent)
+                path_sum = path_sum + f_path
 
-        # + [(n_steps, n_steps+1)]
-        intervals = list(zip(cpts[:-1], cpts[1:]))
-        for block_number, (a, b) in reversed(list(enumerate(intervals))):
-            for j in range(a+1, b):
-                if j not in saved:
-                    saved[j] = self.forward_step(
-                        ts[j-1], ts[j], saved[j-1][0], saved[j-1][0][...], saved[j-1][1], alp, n_inner)
-            """
-            if a+1 < b:
-                savej = self.forward_segment(
-                    ts[a:b], saved[a][0], saved[a][0][...],
-                    saved[a][1][...], alp, n_inner, tuple(range(1, b-a)))
-                # saved.update(savej)
-                saved.update({a + j: state for j, state in savej.items()})
-            """
-            
-            for j in range(b-1, a-1, -1):
-                yj, muj = saved[j]
-                yj1, muj1 = saved[j+1]
-                
-                if fg_path_pay_off:
-                    f_path, eg_path_x, eg_path_a = fg_path_pay_off(ts[j+1], yj1, alp)
-                    hj = ts[j+1] - ts[j]
-                    g_path_sum_a += eg_path_a*hj
-                    path_sum += f_path*hj
+            carry = (a_i, path_sum, g_path_sum_a, zero_gradient)
+            if store_trajectory:
+                carry = self._adjoint_trajectory(
+                    carry, y0, trajectory, ts, weights, alp, n_inner, fg_path_pay_off, path_cotangent)
+            else:
+                max_interval = max((b - a for a, b in zip(cpts, cpts[1:])), default=0)
+                carry = self._adjoint_checkpoints(
+                    carry, checkpoints, indices, max_interval, ts, weights, alp, n_inner,
+                    fg_path_pay_off, path_cotangent)
+            a_i, path_sum, g_path_sum_a, g_phi_a = carry
+            if store_trajectory or path_reduce is not None:
+                path_sum = path_integral
+            if path_reduce is None:
+                reduced_path = path_sum
 
-                    # g_path_sum_x += eg_path_x*h
-                    # a_i = a_i+ eg_path_x*h
-                    a_hat = self.solve_F_ymu_adj(
-                        ts[j+1], hj, yj, yj1, muj1, alp,
-                        a_i + eg_path_x*hj, jnp.zeros_like(muj), n_inner)[0]
-                    a_i = man.aff_proj_T(
-                        yj, a_hat
-                        + hj*abi.Kx0_adj(ts[j], hj, yj, yj1, alp, a_hat))
-                    g_phi_a += hj*abi.Kalp_adj(ts[j], hj, yj, yj1, alp, a_hat)
-                else:
-                    hj = ts[j+1] - ts[j]
-                    a_hat = self.solve_F_ymu_adj(
-                        ts[j+1], hj, yj, yj1, muj1, alp,
-                        a_i, jnp.zeros_like(muj), n_inner)[0]
-                    a_i = man.aff_proj_T(
-                        yj,
-                        a_hat
-                        + hj*abi.Kx0_adj(ts[j], hj, yj, yj1, alp, a_hat))
-                    g_phi_a += hj*abi.Kalp_adj(ts[j], hj, yj, yj1, alp, a_hat)
+            if fg_path_pay_off is not None and include_initial:
+                a_i = a_i + eg_path_x0
+            initial_gradient = self.da_x_0_T(alp, a_i)
+            total = tree.map(lambda final, path, field, initial: final + path + field + initial,
+                             self._gradient_state(egf_alp0), g_path_sum_a, g_phi_a,
+                             self._gradient_state(initial_gradient))
+            return (y0, self._adjoint_result_state(y_final, a_i), f_final, path_sum,
+                    f_final + reduced_path, egf_alp0, self._gradient_from_state(alp, g_path_sum_a),
+                    self._gradient_from_state(alp, g_phi_a), initial_gradient,
+                    self._gradient_from_state(alp, total))
 
-            # mu = mu0.copy()
-        egf_alp_tot = egf_alp0 + g_path_sum_a + g_phi_a + self.da_x_0_T(alp, a_i)
-        return y, y_final, f_final, path_sum, f_final+path_sum, egf_alp0, \
-            g_path_sum_a, g_phi_a, self.da_x_0_T(alp, a_i), egf_alp_tot
+        return _after_forward(status, reverse), status
 
-    @jit(static_argnums=(0, 2, 3))
     def integrate_(self, alp: Array,
                    fg_path_pay_off: Callable[[Numeric, Array, Array],
                                             tuple[Numeric, Array, Array]] | None,
                    fg_final_pay_off: Callable[[Numeric, Array, Array],
                                              tuple[Numeric, Array, Array]],
                    ts: Array, n_inner: int) ->\
-            tuple[Array, Numeric, Numeric, Numeric]:
-        
+            IntegrationResult:
+        return _forward_result(*self._integrate_legacy_with_status(
+            alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner))
+
+    @jit(static_argnames=("self", "fg_path_pay_off", "fg_final_pay_off"))
+    def _integrate_legacy_with_status(self, alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner):
+        """Keep the unrolled right-rule implementation as a reference."""
         y0 = self.x_0(alp)
-        y = y0[...]
+        status = self._initial_forward_status(ts[0], y0, None)
+        path_sum = jnp.zeros((), dtype=jnp.result_type(y0, ts))
+        carry = (y0, y0, self.initialize_mu(), path_sum, status)
+        path_payoff = None
+        if fg_path_pay_off is not None:
+            def path_payoff(t, y, params):
+                return fg_path_pay_off(t, y, params)[0]
+
+        for i, t1 in enumerate(ts[1:], start=1):
+            t0 = ts[i - 1]
+            carry = self._grid_step(jnp.int32(i), t0, t1, carry, alp, n_inner, path_payoff, t1 - t0)
+        _, y, _, path_sum, status = carry
+
+        def finish():
+            f_final, _, _ = fg_final_pay_off(ts[-1], y, alp)
+            return y, f_final, path_sum, f_final + path_sum
+
+        return _after_forward(status, finish), status
+
+    def integrate[Params](
+            self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params], ts: Array, n_inner: int | Array,
+            quadrature: str = "right", *, store_trajectory: bool = False,
+            path_reduce: PathReducer | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> IntegrationResult | tuple[IntegrationResult, Trajectory]:
+        """Integrate the ODE and weight the path payoff at each grid point.
+
+        The right rule uses the actual interval widths. The other rules
+        assume a uniform time grid.
+
+        With ``store_trajectory=True``, return the usual result and a pair of
+        arrays containing the states and multipliers at the ends of the steps.
+
+        With ``path_reduce``, the path callback returns the integrand alone.
+        The third return value is its unreduced integral. The fourth is the
+        scalar terminal payoff plus ``path_reduce(integral)``.
+
+        Both residual infinity norms must satisfy their absolute tolerances.
+        By default each is max(1e-10, 32 * machine epsilon of the state dtype).
+        Raises ``StepConvergenceError`` on failure in Python. Under JIT, a failed
+        grid returns NaNs in floating-point outputs. Use ``integrate_with_status``
+        to retrieve diagnostics.
+        """
+        return _forward_result(*self.integrate_with_status(
+            alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
+            store_trajectory=store_trajectory, path_reduce=path_reduce,
+            forward_tolerances=forward_tolerances))
+
+    @jit(static_argnames=("self", "fg_path_pay_off", "fg_final_pay_off",
+                          "quadrature", "store_trajectory", "path_reduce"))
+    def integrate_with_status[Params](
+            self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            fg_final_pay_off: PayoffWithGradient[Params], ts: Array, n_inner: int | Array,
+            quadrature: str = "right", *, store_trajectory: bool = False,
+            path_reduce: PathReducer | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+    ) -> tuple[IntegrationResult | tuple[IntegrationResult, Trajectory], ForwardStatus]:
+        """Return the integration result and status. On failure the result is invalid."""
+        weights, include_initial = self._path_weights(
+            ts, quadrature, fg_path_pay_off is not None)
+        y, path_sum, trajectory, status = self._forward_grid(
+            self.x_0(alp), alp, fg_path_pay_off, ts, n_inner, weights, include_initial,
+            store_trajectory=store_trajectory, path_reduce=path_reduce,
+            forward_tolerances=forward_tolerances)
+
+        def finish():
+            f_final, _, _ = fg_final_pay_off(ts[-1], y, alp)
+            reduced_path = path_sum if path_reduce is None else jnp.asarray(path_reduce(path_sum))
+            if path_reduce is not None and reduced_path.ndim != 0:
+                raise ValueError("path_reduce must return a scalar")
+            result = (y, f_final, path_sum, f_final + reduced_path)
+            return (result, trajectory) if store_trajectory else result
+
+        return _after_forward(status, finish), status
+
+    def _forward_grid[Params](
+            self, y: Array, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
+            ts: Array, n_inner: int | Array, weights: Array, include_initial: bool, *,
+            store_trajectory: bool, path_reduce: PathReducer | None,
+            forward_tolerances: ForwardTolerances | None,
+    ) -> tuple[Array, Array, Trajectory | None, ForwardStatus]:
         mu = self.initialize_mu()
+        status = self._initial_forward_status(ts[0], y, forward_tolerances)
+        path_sum = jnp.zeros((), dtype=jnp.result_type(y, ts, weights))
 
-        ti = ts[0]
-        path_sum: Numeric = 0.
+        path_payoff = fg_path_pay_off
+        if path_reduce is not None:
+            if fg_path_pay_off is None:
+                raise ValueError("path_reduce requires a path payoff")
+            path_sum = self._initial_path_integral(
+                fg_path_pay_off, ts[0], y, alp, weights, include_initial)
+        elif fg_path_pay_off is not None:
+            def path_payoff(t, x, alp):
+                return fg_path_pay_off(t, x, alp)[0]
 
-        for ti1 in ts[1:]:
-            y, mu = self.forward_step(ti, ti1, y0, y, mu, alp, n_inner)
-            if fg_path_pay_off is not None:
-                f_path, _, _ = fg_path_pay_off(ti1, y, alp)
-                path_sum += f_path*(ti1-ti)
+            if include_initial:
+                path_sum = path_sum + path_payoff(ts[0], y, alp) * weights[0]
 
-            y0 = y[...]
-            ti = ti1
+        def step(carry: _ForwardCarry, inputs):
+            i, ti, ti1, weight = inputs
+            carry = self._grid_step(i, ti, ti1, carry, alp, n_inner, path_payoff, weight)
+            return carry, (carry[1], carry[2]) if store_trajectory else None
 
-        f_final, _, _ = fg_final_pay_off(ts[-1], y, alp)
-        return y, f_final, path_sum, f_final+path_sum
-
-    @jit(static_argnums=(0, 2, 3, 5))
-    def integrate(self, alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner):
-        y = self.x_0(alp)
-        mu = self.initialize_mu()
-        path_sum = jnp.zeros((), dtype=jnp.result_type(y, ts))
-
-        def step(carry, times):
-            y, mu, path_sum = carry
-            ti, ti1 = times
-
-            y, mu = self.forward_step(
-                ti, ti1, y, y, mu, alp, n_inner
-            )
-
-            if fg_path_pay_off is not None:
-                f_path, _, _ = fg_path_pay_off(ti1, y, alp)
-                path_sum = path_sum + f_path * (ti1 - ti)
-
-            return (y, mu, path_sum), None
-
-        (y, mu, path_sum), _ = lax.scan(
-            step,
-            (y, mu, path_sum),
-            (ts[:-1], ts[1:]),
-        )
-
-        f_final, _, _ = fg_final_pay_off(ts[-1], y, alp)
-        return y, f_final, path_sum, f_final + path_sum
+        steps = jnp.arange(1, ts.shape[0], dtype=jnp.int32)
+        (_, y, _, path_sum, status), trajectory = lax.scan(
+            step, (y, y, mu, path_sum, status), (steps, ts[:-1], ts[1:], weights[1:]))
+        return y, path_sum, trajectory, status
 
     @jit(static_argnums=(0,))
     def solve_kpp_inv_F_ymu_adj(
-            self, t, h, y0, y, mu, alp, ry, rmu, n_inner):
+            self, t: Numeric, h: Numeric, y0: Array, y: Array, mu: Array, alp,
+            ry: Array, rmu: Array, n_inner: int | Array,
+    ) -> tuple[Array, Array]:
         mnf = self.man
         abi = self.ambient_integrator
 
-        def cond_fn(carry):
+        def cond_fn(carry: tuple[Array, Array, Array, Array]) -> Array:
             _, _, i, difference = carry
             return (i < n_inner) & (difference >= self.F_ymu_tol)
 
-        def body_fn(carry):
+        def body_fn(carry: tuple[Array, Array, Array, Array]) -> tuple[Array, Array, Array, Array]:
             ay, amu, i, _ = carry
             amu = rmu
 
@@ -414,9 +781,7 @@ class ParametrizedODE():
         mnf = self.man
         abi = self.ambient_integrator
 
-        # vf, dvfx, dvfa = self.dxa_vector_field(t+h/2, y, alp, dy, dalp)
-        diff = y - mnf.n_func(y, mu) - y0 - h*abi.K(t, h, y0, y, alp)
-        diff1 = mnf.constraint(y)
+        diff, diff1 = self._forward_residuals(t, h, y0, y, mu, alp)
 
         d_diff = dy - mnf.d_n_func(y, dy, mu) - mnf.n_func(y, dmu) \
             - h*abi.Kx1(t, h, y0, y, alp, dy)

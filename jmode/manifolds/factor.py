@@ -13,7 +13,7 @@ from .global_manifold import GlobalManifold
 class Factor(GlobalManifold):
     """Factor manifold
     """
-    def __init__(self, shape: list | tuple, metric_pars: Array) -> None:
+    def __init__(self, shape: tuple[int, int] | list[int], metric_pars: Array) -> None:
         """ shape and two metric parameter alpha
         the first n rows is for beta
         the last is F
@@ -52,13 +52,13 @@ class Factor(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def tproj(self, x: Array, omg: Array) -> Array:
-        """ Metric projection to tangent space
+        """ projection to tangent space
         """
         return omg - jnp.zeros(self.shape).at[:-1, :].set(x[:-1, :]@sym(x[:-1, :].T@omg[:-1, :]))
 
     @jit(static_argnums=(0,))
     def tproj_T(self, x: Array, omg: Array) -> Array:
-        """ Metric projection to tangent space
+        """ adjoint of tproj
         """
         return self.tproj(x, omg)
 
@@ -275,7 +275,7 @@ class Factor(GlobalManifold):
              -xib@a-b@da], axis=0)
 
     @jit(static_argnums=(0,))
-    def x_hproj(self, xf, omgf, zf):
+    def x_hproj(self, xf: Array, omgf: Array, zf: Array) -> Array:
         _, al1, al2 = self.metric_pars
 
         x, b = xf[:-1, :], xf[-1:, :]

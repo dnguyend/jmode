@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import cast, Type
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-from jax import jit, jvp, grad, random, vjp, Array
+from jax import jit, jvp, random, vjp, Array
 from jax.typing import DTypeLike
 
 from jax.numpy import zeros

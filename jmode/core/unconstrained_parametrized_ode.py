@@ -6,7 +6,7 @@ from jax import Array, jit, lax
 import jax.numpy as jnp
 
 from .parametrized_ode import (
-    AdjointResult, IntegrationResult, Numeric, ParametrizedODE, PathPayoff,
+    AdjointResult, ForwardTolerances, IntegrationResult, Numeric, ParametrizedODE, PathPayoff,
     PathReducer, PayoffWithGradient, Trajectory,
 )
 
@@ -18,8 +18,13 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
         return jnp.empty((0,))
 
     def _advance(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
-                 alp, n_inner: int | Array) -> tuple[Array, Array]:
-        return self.forward_step(t0, t1 - t0, y0, y, alp, n_inner), mu
+                 alp, n_inner: int | Array) -> tuple[Array, Array, Array]:
+        return (self.forward_step(t0, t1 - t0, y0, y, alp, n_inner), mu,
+                jnp.maximum(0, jnp.asarray(n_inner, dtype=jnp.int32)))
+
+    def _forward_residuals(self, t: Numeric, h: Numeric, y0: Array, y: Array,
+                           mu: Array, alp) -> tuple[Array, Array]:
+        return y - y0 - h * self.ambient_integrator.K(t, h, y0, y, alp), mu
 
     def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
                             mu: Array, alp, rhs: Array, n_inner: int | Array) -> Array:
@@ -48,25 +53,28 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
             fg_final_pay_off: PayoffWithGradient[Params],
             ts: Array | Sequence[Numeric] | None = None, n_inner: int | Array | None = None,
             quadrature: str = "right", *, params: Sequence[Numeric] | None = None,
-            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+        store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+        forward_tolerances: ForwardTolerances | None = None,
     ) -> IntegrationResult | tuple[IntegrationResult, Trajectory]:
         ts, n_inner = self._time_grid(ts, n_inner, params)
-        # Legacy callers can pass a traced iteration count under jax.jit.
-        return self._integrate_grid(
+        return super().integrate(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
-            store_trajectory=store_trajectory, path_reduce=path_reduce)
+            store_trajectory=store_trajectory, path_reduce=path_reduce,
+            forward_tolerances=forward_tolerances)
 
     def adjoint_gradient[Params](
             self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
             fg_final_pay_off: PayoffWithGradient[Params],
             ts: Array | Sequence[Numeric] | None = None, n_inner: int | Array | None = None,
             quadrature: str = "right", *, params: Sequence[Numeric] | None = None,
-            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+        store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+        forward_tolerances: ForwardTolerances | None = None,
     ) -> AdjointResult[Params]:
         ts, n_inner = self._time_grid(ts, n_inner, params)
         return super().adjoint_gradient(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
-            store_trajectory=store_trajectory, path_reduce=path_reduce)
+            store_trajectory=store_trajectory, path_reduce=path_reduce,
+            forward_tolerances=forward_tolerances)
 
     def retractive_euler(self,
                          alp: Array,

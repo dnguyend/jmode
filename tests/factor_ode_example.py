@@ -1,30 +1,21 @@
-from functools import partial
-
-
 import jax
 
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
 from jax import random, jvp, grad
-import jaxopt
-# import optax
 
 
 from jmode.utils.utils import (grand, sym, unvec_skew, sym2)
 from jmode.utils.random import RandomKey
 
 
-from jmode.manifolds.grass_factor import GrassFactor
+from jmode.manifolds.factor import Factor
+
+from jmode.core.mid_point import ImplicitMidPoint
 
 
-from jmode.optimizer.optimizer import riemannian_steepest_descent
-
-
-from jmode.models.mid_point import MidPoint
-
-
-from jmode.models.basic_grass_factor_ode import (
-    ParametrizedGrassFactorODEBasicTest)
+from jmode.models.demo_factor_ode import (
+    ParametrizedFactorODEDemo)
 
 jax.config.update("jax_enable_x64", True)
 

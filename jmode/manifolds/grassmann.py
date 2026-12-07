@@ -1,128 +1,145 @@
-import jax
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
+from jax import Array, jit
 
-from jmode.utils.utils import (grand, sym, sym2, esqrtm)
+from ..utils.random import RandomKey
+from ..utils.utils import (sym, sym2, asym, jpolar)
 from .global_manifold import GlobalManifold
 
 
 class Grassmann(GlobalManifold):
-    def __init__(self, shape):
-        """ a batch metric
-        """
-        # dfunc, cfunc, d_dfunc, d_cfunc, x_dfunc, x_cfunc, pm = params
+    def __init__(self, shape: tuple[int, int] | list[int]) -> None:
         self.shape = shape
         n, p = shape
+        self.coshape = (p, p)        
         self.dim = (n-p)*p
 
-    @jax.jit(static_argnums=(0,))
-    def name(self):
+    @jit(static_argnums=(0,))
+    def name(self) -> str:
         return f"Grassmann({self.shape})"
 
-    def _retract(self, x, v):
-        """ second order retraction, but simple
+    @jit(static_argnums=(0,))
+    def tproj(self, x: Array, omg: Array) -> Array:
+        """ projection to tangent space
         """
-        x1 = x + v - 0.5* self.aff_proj(x, self.gamma(x, v, v))
-        ei, ev = jla.eigh(x1.T@x1)
-        return x1@ev@((1/jnp.sqrt(ei))[:, None]*ev.T)
+        return omg - x@sym(x.T@omg)
 
-    def tangent_map(self, x, par):
-        """ par
+    @jit(static_argnums=(0,))
+    def tproj_T(self, x: Array, omg: Array) -> Array:
+        """ adjoint of tproj
         """
-        n1, p = x.shape
-        P = esqrtm(x[:p, :].T@x[:p, :])
-        return jnp.concatenate([- (x[:p, :]@jla.solve(P, x[p:, :].T))@par,
-                                par - (x[p:, :]@jla.solve(P + jnp.eye(p),
-                                                          x[p:, :].T))@par],
-                               axis=0)
+        return self.tproj(x, omg)
 
-    @jax.jit(static_argnums=(0,))
-    def gamma(self, x, xi, eta):
-        return x@xi.T@eta
-
-    def aff_proj(self, x, omg):
+    @jit(static_argnums=(0,))    
+    def hproj(self, x: Array, omg: Array) -> Array:
         return omg - x@(x.T@omg)
 
-    def aff_proj_T(self, x, omg):
-        return self.aff_proj(x, omg)
+    @jit(static_argnums=(0,))    
+    def hproj_T(self, x: Array, omg: Array) -> Array:
+        return self.hproj(x, omg)
 
-    def d_aff_proj(self, x, dx, omg):
-        return - dx@(x.T@omg) - x@(dx.T@omg)
+    @jit(static_argnums=(0,))
+    def aff_proj(self, x: Array, omg: Array) -> Array:
+        return self.tproj(x, omg)
 
-    def d_aff_proj_T(self, x, dx, omg):
-        return - dx@(x.T@omg) - x@(dx.T@omg)
+    @jit(static_argnums=(0,))
+    def aff_proj_T(self, x: Array, omg: Array) -> Array:
+        return self.tproj_T(x, omg)
 
-    def x_aff_proj(self, x, pp, omg):
-        return - pp@(omg.T@x) - omg@(pp.T@x)
+    @jit(static_argnums=(0,))
+    def d_aff_proj(self, x: Array, dx: Array, omg: Array) -> Array:
+        return - dx@sym(x.T@omg) - x@sym(dx.T@omg)
+
+    @jit(static_argnums=(0,))
+    def x_aff_proj(self, x: Array, pp: Array, omg: Array) -> Array:
+        return - pp@sym(x.T@omg) - omg@sym(x.T@pp)
+
+    @jit(static_argnums=(0,))
+    def vproj(self, x: Array, omg: Array) -> Array:
+        return x@asym(x.T@omg)
+
+    def rand_vec(self, key: RandomKey, x: Array) -> Array:
+        """random tangent vector
+        """
+        omg = key.randn(self.shape)
+        return self.tproj(x, omg)
+
+    def rand_vvec(self, key: RandomKey, x: Array) -> Array:
+        """random tangent vector
+        """
+        a = asym(key.randn((self.shape[1], self.shape[1])))
+        return x.at[:-1, :].set(x[:-1, :]@a).at[-1, :].set(-a@x[-1, :])
+
+    def rand_hvec(self, key: RandomKey, x: Array) -> Array:
+        omg = key.randn(self.shape)
+        return omg - x@(x.T@omg)
+
+    def rand_point(self, key: RandomKey) -> Array:
+        """ A random point on the manifold.
+        """
+        return self.approx_nearest(self.rand_ambient(key))
+
+    @jit(static_argnums=(0,))
+    def d_hproj_hor(self, x: Array, xi: Array, eta: Array) -> Array:
+        """ Both xi and eta are horizontal vectors
+        """
+        return - x@(xi.T@eta)
     
-    def rand_point(self, key):
-        pnt, key = grand(key, (self.shape[0], self.shape[1]))
-        return self.approx_nearest(pnt), key
-
-    @jax.jit(static_argnums=(0,))
-    def n_func(self, y, a):
+    @jit(static_argnums=(0,))
+    def n_func(self, y: Array, a: Array) -> Array:
         return 0.5*y@a
 
-    @jax.jit(static_argnums=(0,))
-    def n_func_adj(self, y, pp):
+    @jit(static_argnums=(0,))
+    def n_func_adj(self, y: Array, pp: Array) -> Array:
         return 0.5*sym(y.T@pp)
 
-    def constraint(self, y):
+    @jit(static_argnums=(0,))    
+    def constraint(self, y: Array) -> Array:
         return y.T@y - jnp.eye(y.shape[1])
 
-    @jax.jit(static_argnums=(0,))
-    def d_constraint(self, y, xi):
+    @jit(static_argnums=(0,))
+    def d_constraint(self, y: Array, xi: Array) -> Array:
         return sym2(y.T@xi)
 
-    @jax.jit(static_argnums=(0,))
-    def d_constraint_adj(self, y, a):
+    @jit(static_argnums=(0,))
+    def d_constraint_adj(self, y: Array, a: Array) -> Array:
         return 2*y@a
-
-    @jax.jit(static_argnums=(0,))
-    def d_n_func(self, y, xi, a):
-        return 0.5*xi@a
-
-    @jax.jit(static_argnums=(0,))
-    def x_n_func_adj(self, y, pp, mu):
-        return 0.5*pp@mu
-
-    @jax.jit(static_argnums=(0,))
-    def kpp_inv_adj(self, y, mu, dy, dmu):
-        n, p = self.shape
-        # y = ymu[:n, :]
-        # mu = ymu[n:, :]
-        # dy, dmu = dymu
-
-        rm = dmu + self.n_func_adj(y, dy)
-        ry = dy - self.d_constraint_adj(y, rm)
-
-        return ry, rm
-
-    @jax.jit(static_argnums=(0,))
-    def approx_nearest(self, q):
+    
+    @jit(static_argnums=(0,))
+    def approx_nearest(self, q: Array) -> Array:
         """ find point on the manifold that
         is nearest to q, same order as the nearest point
         """
-        ei, ev = jla.eigh(q.T@q)
-        return ((q@ev)*(ei**(-.5))[None, :])@ev.T
+        return jpolar(q)
 
-    @jax.jit(static_argnums=(0,))
-    def d_approx_nearest(self, q, dq):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
+    @jit(static_argnums=(0,))
+    def d_hproj(self, x: Array, xi: Array, omg: Array) -> Array:
+        return -xi@(x.T@omg)-x@(xi.T@omg)
+
+    @jit(static_argnums=(0,))
+    def x_hproj(self, x: Array, omg: Array, z: Array) -> Array:
+        return - omg@z.T@x - z@omg.T@x
+    
+    @jit(static_argnums=(0,))
+    def d_approx_nearest(self, q: Array, dq: Array) -> tuple[Array, Array]:
+        """ derivative of approx_nearest
         """
         ei, ev = jla.eigh(q.T@q)
-        x_i = ((q@ev)*(ei**(-.5))[None, :])@ev.T
-        a = ((1/ei)[:, None]*((ev.T@(dq.T@q + q.T@dq)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        dx_i = ((dq@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@a)@ev.T
-        return x_i, dx_i
+        vsig = jnp.sqrt(ei)
+        isig = ev@((1/vsig)[:, None]*ev.T)
+        m = ev.T@(q.T@dq + dq.T@q)@ev
+        dsig = ev@(m/(vsig[:, None] + vsig[None, :]))@ev.T
+        return q@isig, \
+            dq@isig - q@isig@dsig@isig
 
-    @jax.jit(static_argnums=(0,))
-    def d_approx_nearest_T(self, q, pp):
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
+    @jit(static_argnums=(0,))
+    def d_approx_nearest_T(self, q: Array, pp: Array) -> Array:
+        """ derivative of approx_nearest
         """
         ei, ev = jla.eigh(q.T@q)
-        a = ((1/ei)[:, None]*((ev.T@sym2(pp.T@q)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        return ((pp@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@a)@ev.T
+        vsig = jnp.sqrt(ei)
+        isig = ev@((1/vsig)[:, None]*ev.T)
+        return pp@isig - q@(ev@((ev.T@sym2(q.T@pp)@ev) \
+                                / (vsig[:, None] * vsig[None, :])/(vsig[:, None] + vsig[None, :]))@ev.T)
 
+    
