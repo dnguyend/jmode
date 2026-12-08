@@ -1,29 +1,42 @@
-# Lyapunov exponents
+# Ring oscillator damping
 
-These examples compute Lyapunov exponents by integrating an orthonormal frame on the Stiefel manifold. The ring oscillator fits use the discrete adjoint to optimize the damping coefficients under an equality constraint on their sum.
+This example integrates an orthonormal frame on the Stiefel manifold along
+the state of the ring oscillator from Section 7 of Bridges and Reich’s paper.
+SLSQP uses the discrete adjoint gradient to choose nonnegative damping
+coefficients with a fixed sum `D`. The objective is the weighted sum of the
+positive finite-time Lyapunov exponents, with weights `(0.85, 0.05, 0.05, 0.05)`.
 
-| Script | Purpose |
-| --- | --- |
-| `test_stiefel_lyapunov_dj.py` | Checks the rotating diagonal example against its exact solution and compares the adjoint with forward AD. |
-| `test_stiefel_lyapunov_ring_oscillator.py` | Checks derivatives and fits several damping budgets for the fixed-state ring. |
-| `run_ring_oscillator_section7.py` | Runs the full-horizon evolving ring comparison with Benettin QR and writes `section7_results.json`. |
-| `run_ring_oscillator_section7_slsqp_restart.py` | Runs SLSQP with optional restarts and records the iterates, exponents, and convergence history. |
-| `run_ring_oscillator_section7_adam.py` | Runs projected Adam, resumes saved runs, and redraws convergence plots from saved histories. |
+## Reproduce the paper cases
 
-The ring-oscillator notebook defaults to JAX's CPU backend. Restart the kernel before applying a new backend setting. The paper's Section 7 timing cases ran on CPU with JAX 0.10.2. Set `JAX_PLATFORMS=cpu` when running the paper scripts from the terminal.
-
-From the repository root, run the rotating diagonal example or inspect the optimizer options with these commands.
+Run from the repository root.
 
 ```bash
-JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/test_stiefel_lyapunov_dj.py
-JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_slsqp_restart.py --help
-JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_adam.py --help
+python scripts/reproduce_paper.py --full
 ```
 
-The Section 7 runs use `tests/benettin_qr.py` for the QR comparison. Full-horizon ring runs use (T=4000) and (h=0.01). For a new optimization, choose an output directory with `--output`.
+[section7_cases.json](section7_cases.json) records the initial oscillator
+states, frames, damping vectors, and SLSQP settings. The cases use four
+exponents, RK4, Simpson quadrature, a horizon of 4000, and a step size
+of 0.01.
 
-The Section 7 script and the restart runner's `--weighted-positive-le` mode integrate each diagonal rate, divide by the grid duration, and sum the positive exponents with weights (0.85, 0.05, 0.05, 0.05). The historical Adam experiment uses the squared positive instantaneous payoff.
+| Case | Ring size `m` | Total damping `D` | Starting damping |
+| --- | ---: | ---: | --- |
+| (a) | 5 | 0.2 | Equal damping |
+| (b) | 5 | 0.0525 | `(0.0125, 0.0075, 0.0125, 0.0075, 0.0125)` |
+| (c) | 15 | 3.0 | Equal damping |
 
-The Stiefel Lyapunov base class uses an orthonormalized Gaussian frame with `frame_seed=0`. Set `frame_seed` to choose another draw or pass `initial_frame` for a prescribed initial frame, as in the rotating diagonal example.
+The system has `m` oscillators in the ring and one driver. Case (a) caps
+total SLSQP iterations at 100. The reported case (a) resumed after iteration
+4. The reproduction command starts at the preset initial point. Cases (b)
+and (c) use a limit of 10 SLSQP runs, which each took one major iteration in
+the reported experiments.
 
-The paper artifacts are in `output/stiefel_lyapunov_section7/`. `selected_fit_table.pdf` and `.tex` summarize the three fits for ((m,D)=(5,0.0525),(5,0.2),(15,3.0)). `adjoint_storage_timing_table.pdf` and `.tex` report the integration and differentiation timings. Run histories are in the corresponding fit subdirectories, and the plotting and table scripts are in `helpers/` alongside the outputs.
+Find `selected_fit_table.tex`, the three convergence plots, and
+`adjoint_storage_timing_table.tex` in `output/paper/paper_files/`. The timing
+table compares forward integration, batched forward-mode JVPs, and adjoints
+with full storage and checkpointing. It measures CPU wall time after JIT
+warm-up. The run directories retain each `run.json` and the timing gradients.
+
+[run_ring_oscillator_section7.py](run_ring_oscillator_section7.py) defines the
+ODE setup and objective. [run_ring_oscillator_section7_slsqp_restart.py](run_ring_oscillator_section7_slsqp_restart.py)
+runs the constrained fits.

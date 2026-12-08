@@ -1,26 +1,40 @@
 # Constrained dynamics
 
-`ConstrainedDynamics.ipynb` fits controls for a circular linkage to reach a target configuration with near-zero terminal velocity. It uses RK4, Simpson quadrature, and Adam. The notebook sets the horizon, linkage size, and target in its experiment cells.
+The landing example fits controls for a circular linkage to reach a target
+configuration with near-zero terminal velocity. The code generates the
+initial linkage and target from seeded draws. The fit uses RK4, Simpson
+quadrature, and Adam.
 
-The first cell selects JAX's CPU backend. If the notebook is already open, restart the kernel and run the first cell before running the fit. `jax.default_backend()` should report `cpu`.
+## Fit and visualize the linkage
 
-## Run the notebook
+Start JupyterLab as described in the [repository README](../../README.md)
+and open [ConstrainedDynamics.ipynb](ConstrainedDynamics.ipynb). Run the
+setup cells and the cells for the linkage sizes you want to fit. The notebook
+writes training figures, animations, snapshots, and trajectories under
+`output/constrained_dynamics/` in the checkout.
 
-From the repository root, launch JupyterLab and open `examples/constrained_dynamics/ConstrainedDynamics.ipynb`.
+[fit_linkage.py](fit_linkage.py) supplies the shared `run_for_one` fitting
+function. [linkage_animation.py](linkage_animation.py) replays the fitted
+motion. To generate the paper's figures for 5 and 20 nodes from the terminal,
+run `python scripts/reproduce_paper.py --full` from the repository root.
+The figures appear in `output/paper/paper_files/`, and the numerical fitting
+histories are in `output/paper/linkage_5/` and `output/paper/linkage_20/`.
 
-```bash
-JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m jupyterlab --ip=0.0.0.0 --no-browser
-```
+## Compare the adjoint with forward JVPs
 
-`linkage_animation.py` uses the fitted parameters to replay the motion. The notebook writes animations, snapshots, trajectory plots, and training figures under `output/constrained_dynamics/` in the checkout.
-
-## Compare the adjoint with JVPs
-
-`compare_linkage_adjoint.py` checks the checkpointed adjoint against three seeded JVP directions and checks the position and tangency constraints at every time node. The sweep covers 4, 5, and 20 nodes, horizons from 0.5 to 500, and both RK4 and implicit midpoint.
+[compare_linkage_adjoint.py](compare_linkage_adjoint.py) tests the checkpointed
+adjoint against forward-mode Jacobian–vector products (JVPs) in three seeded
+directions. It checks the position and tangency constraints at every time
+node. The sweep uses 4, 5, and 20 nodes, horizons
+from 0.5 to 500, and both RK4 and implicit midpoint. From the repository root,
+run
 
 ```bash
 JAX_PLATFORMS=cpu PYTHONPATH=. python examples/constrained_dynamics/compare_linkage_adjoint.py \
-  --output output/constrained_dynamics/adjoint_accuracy_new
+  --output output/constrained_dynamics/adjoint_accuracy
 ```
 
-The script saves `adjoint_accuracy.csv` and `adjoint_accuracy_table.tex`. Add `--resume` with the same output directory to continue a sweep. The existing paper table and PDF are in `output/constrained_dynamics/adjoint_accuracy/`.
+The script saves `adjoint_accuracy.csv` and `adjoint_accuracy_table.tex`. Add
+`--resume` with the same output directory to continue an interrupted sweep.
+The full paper runner includes this sweep and collects its table as
+`linkage_adjoint_accuracy_table.tex`.
