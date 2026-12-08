@@ -85,7 +85,7 @@ def write_convergence(output, run, title):
 
 def optimize(output, n_steps, resume, learning_rate):
     checkpoint = output / "run.json"
-    ode, x0, path, terminal = section7.create_problem()
+    ode, x0, path, terminal = section7.create_problem(squared_payoff=True)
     grid = section7.time_grid(section7.EVALUATION_TIME)
     norm = section7.P * section7.EVALUATION_TIME**2
     damping = np.full(section7.M, BUDGET / section7.M)

@@ -10,6 +10,7 @@ from jmode.models.neural_ipca_ode import NeuralIpcaODE
 
 @jax.jit(static_argnums=(3,))
 def fast_cost(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg):
+    # Row zero belongs to the first right endpoint, at t0 + h.
     i = jnp.rint((t-t0)/h).astype(int) - 1
 
     beta = w[:-1, :] @ w[-1, :]
@@ -28,9 +29,9 @@ def loss_fn(alp: NeuralManifoldParameters,
     t0 = extra_cfg[0]
     t_end = extra_cfg[1]
     n_inner = extra_cfg[-1]
-    h = (t_end - t0)/RR.shape[0]
     n_time = RR.shape[0]
-    ts = jnp.arange(n_time+1)/n_time*(t_end-t0)
+    h = (t_end - t0) / n_time
+    ts = t0 + jnp.arange(n_time + 1) / n_time * (t_end - t0)
 
     ret = ode.adjoint_gradient(alp,
                                lambda t, w, alp: (
@@ -56,8 +57,8 @@ def loss_nograd(alp: NeuralManifoldParameters,
 
     n_inner = extra_cfg[-1]
     n_time = RR.shape[0]
-    h = (t_end - t0)/n_time
-    ts = jnp.arange(n_time+1)/n_time*(t_end-t0)
+    h = (t_end - t0) / n_time
+    ts = t0 + jnp.arange(n_time + 1) / n_time * (t_end - t0)
 
     ret = ode.integrate(alp,
                         lambda t, w, alp: (
@@ -89,22 +90,23 @@ def loss_check(alp, ode, RR, ZR, ZZ, n_inss, l2reg, cfg):
     def step(carry, inputs):
         y0, y, mu, t, spl_sum, cost = carry
         i, rr, zr, zz = inputs
+        t_next = t + h
 
         y, mu = ode.forward_step(
-            t, t + h, y0, y, mu, alp, n_inner
+            t, t_next, y0, y, mu, alp, n_inner
         )
 
         beta = y[:-1, :] @ y[-1, :]
         val = rr - 2 * beta @ zr + beta @ zz @ beta
         valcost = val + l2reg * jnp.sum(
-            ode.vector_field(t, y, alp)**2
+            ode.vector_field(t_next, y, alp)**2
         )
 
         group = (i >= n_train).astype(jnp.int32)
         spl_sum = spl_sum.at[group].add(val)
         cost = cost.at[group].add(h * valcost)
 
-        return (y, y, mu, t + h, spl_sum, cost), None
+        return (y, y, mu, t_next, spl_sum, cost), None
 
     (y0, y, mu, t, spl_sum, cost), _ = jax.lax.scan(
         step,

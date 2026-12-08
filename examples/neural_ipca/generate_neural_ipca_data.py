@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jmode.core.parametrized_ode import _after_forward
+from jmode.core.parametrized_ode import _after_adjoint, _default_transpose_rtol, _initial_transpose_status
 
 
 IPCA_DIR = Path(__file__).resolve().parents[2] / "output" / "neural_ipca"
@@ -129,7 +129,7 @@ def save_simulated_panel(
 
 
 def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
-    """Compile the full-history objective and adjoint with forward convergence checks."""
+    """Compile the full-history objective and adjoint with convergence checks."""
     from examples.neural_ipca.neural_ipca_fit import fast_cost
 
     payoff = jax.value_and_grad(fast_cost, argnums=(1, 2))
@@ -139,9 +139,11 @@ def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
     @jax.jit
     def checked_evaluate(alp, RR, ZR, ZZ, adjoint_rtol):
         y0 = ode.x_0(alp)
+        adjoint_rtol = _default_transpose_rtol(adjoint_rtol, y0)
         _, _, trajectory, status = ode._forward_grid(
             y0, alp, None, ts, n_inner, weights, False, store_trajectory=True,
             path_reduce=None, forward_tolerances=None)
+        initial_transpose = _initial_transpose_status(ts, y0, n_inner, adjoint_rtol)
 
         def path(t, y, params):
             value, (dx, da) = payoff(t, y, params, ode, RR, ZR, ZZ, ts[0], mean_step, l2reg)
@@ -150,16 +152,15 @@ def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
         def reverse():
             zero = jnp.zeros((), dtype=jnp.result_type(y0, ts))
             zero_gradient = jax.tree.map(jnp.zeros_like, ode._gradient_state(alp))
-            adjoint, loss, path_gradient, field_gradient = ode._adjoint_trajectory(
-                (jnp.zeros_like(y0), zero, zero_gradient, zero_gradient),
+            adjoint, loss, path_gradient, field_gradient, transpose = ode._adjoint_trajectory(
+                (jnp.zeros_like(y0), zero, zero_gradient, zero_gradient, initial_transpose),
                 y0, trajectory, ts, weights, alp, n_inner, path, adjoint_rtol=adjoint_rtol)
             initial_gradient = ode._gradient_state(ode.da_x_0_T(alp, adjoint))
             gradient = jax.tree.map(lambda path, field, initial: path + field + initial,
                                     path_gradient, field_gradient, initial_gradient)
-            return loss, ode._gradient_from_state(alp, gradient)
+            return (loss, ode._gradient_from_state(alp, gradient)), transpose
 
-        result = _after_forward(status, reverse)
-        return result, status
+        return _after_adjoint(status, initial_transpose, reverse)
 
     def evaluate(alp, RR, ZR, ZZ):
         result, status = checked_evaluate(alp, RR, ZR, ZZ, ode.F_ymu_tol)

@@ -118,24 +118,16 @@ def optimize(output, iteration_limit, equal_start, linear_payoff=False, weighted
     section7.M = settings["m"]
     section7.PHYSICAL_PARAMETERS = (*section7.PHYSICAL_PARAMETERS[:4], section7.M)
     section7.INITIAL_Z = settings["initial_z"]
-    ode, x0, path, terminal = section7.create_problem(squared_payoff=not linear_payoff)
+    ode, x0, path, terminal = section7.create_problem(squared_payoff=None if weighted_le else not linear_payoff)
     np.testing.assert_array_equal(x0[:, 0], settings["initial_z"])
     np.testing.assert_array_equal(x0[:, 1:], settings["initial_frame"])
     grid = section7.time_grid(settings["T"])
     norm = settings["p"] * settings["T"]**(1 if linear_payoff else 2)
     integration_options = {"store_trajectory": True}
     if weighted_le:
-        weights = jnp.asarray(settings["weights"])
-        horizon = settings["T"]
-
-        def path(t, state, alp):
-            return jnp.diag(ode.bfun(t, state, alp))
-
-        def reduce_path(integrals):
-            rates = integrals / horizon
-            return weights @ (jax.nn.relu(rates) if positive_exponents else rates)
-
-        integration_options["path_reduce"] = reduce_path
+        weights = settings["weights"]
+        horizon = float(grid[-1] - grid[0])
+        integration_options["path_reduce"] = section7.make_rate_reducer(grid, weights, positive=positive_exponents)
         norm = 1.0
     n_inner = settings["n_inner"]
     rng = np.random.default_rng(NOISE_SEED)

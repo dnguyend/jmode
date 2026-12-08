@@ -22,7 +22,7 @@ def test_stiefel_lyapunov_dj():
     rng = np.random.default_rng(7)
     jpar = 0.02 * rng.normal(size=(n - p, p))
     man = Stiefel((n, p), jnp.array([1.0, 0.5]))
-    ode = StiefelLyapunovDJODE(man, RK4, (jnp.asarray(jpar),))
+    ode = StiefelLyapunovDJODE(man, RK4, (jnp.asarray(jpar),), initial_frame=jnp.eye(n, p))
     alp = jnp.asarray(0.2 * rng.normal(size=p))
 
     def positive_diagonal_payoff(t, x, alp):

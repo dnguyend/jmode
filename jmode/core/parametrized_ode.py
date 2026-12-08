@@ -18,7 +18,7 @@ type IntegrationResult = tuple[Array, Numeric, Array, Numeric]
 type AdjointResult[Params] = tuple[
     Array, Array, Numeric, Array, Numeric, Params, Params, Params, Params, Params
 ]
-type _AdjointCarry[GradientState] = tuple[Array, Array, GradientState, GradientState]
+type _AdjointCarry[GradientState] = tuple[Array, Array, GradientState, GradientState, TransposeStatus]
 
 
 class ForwardTolerances(NamedTuple):
@@ -66,23 +66,130 @@ class ForwardStatus(NamedTuple):
             raise StepConvergenceError(self)
 
 
+class TransposeConvergenceError(RuntimeError):
+    """A reverse step failed to solve its transpose system."""
+
+    def __init__(self, status: TransposeStatus):
+        self.status = status
+        super().__init__(
+            f"Transpose solve at step {int(status.step)} on [{float(status.t0):.16g}, "
+            f"{float(status.t1):.16g}] failed after {int(status.iterations)} of "
+            f"{int(status.iteration_limit)} iterations. Relative residual "
+            f"{float(status.relative_residual):.6g} (tolerance {float(status.rtol):.6g}), "
+            f"finite={bool(status.finite)}."
+        )
+
+
+class TransposeStatus(NamedTuple):
+    """First failed reverse step (one-based), or step 0 when no solve failed."""
+
+    step: Array
+    t0: Array
+    t1: Array
+    relative_residual: Array
+    rtol: Array
+    iterations: Array
+    iteration_limit: Array
+    finite: Array
+
+    @property
+    def ok(self) -> Array:
+        return self.step == 0
+
+    def raise_if_failed(self) -> None:
+        if int(self.step) != 0:
+            raise TransposeConvergenceError(self)
+
+
+class AdjointStatus(NamedTuple):
+    """Forward grid status and transpose status from the reverse sweep.
+
+    When the forward grid fails, the transpose status has zero iterations.
+    Forward diagnostic fields remain accessible directly.
+    """
+
+    forward: ForwardStatus
+    transpose: TransposeStatus
+
+    @property
+    def ok(self) -> Array:
+        return self.forward.ok & self.transpose.ok
+
+    def __getattr__(self, name: str) -> Array:
+        if name in ForwardStatus._fields:
+            return getattr(self.forward, name)
+        raise AttributeError(name)
+
+    def raise_if_failed(self) -> None:
+        self.forward.raise_if_failed()
+        self.transpose.raise_if_failed()
+
+
 type _ForwardCarry = tuple[Array, Array, Array, Numeric | None, ForwardStatus]
 
 
-def _forward_result(result, status: ForwardStatus):
+def _checked_result(result, status: ForwardStatus | TransposeStatus | AdjointStatus):
     if not isinstance(status.step, Tracer):
         status.raise_if_failed()
     return result
 
 
 def _invalid_result(value):
-    fill = jnp.nan if jnp.issubdtype(value.dtype, jnp.inexact) else 0
+    fill = jnp.nan if jnp.issubdtype(jnp.result_type(value), jnp.inexact) else 0
     return jnp.full_like(value, fill)
 
 
 def _after_forward(status: ForwardStatus, evaluate):
     """Skip evaluation on a failed grid and invalidate the numerical result."""
     return lax.cond(status.ok, evaluate, lambda: tree.map(_invalid_result, eval_shape(evaluate)))
+
+
+def _initial_transpose_status(ts: Array, y0: Array, n_inner: int | Array,
+                              rtol: Numeric) -> TransposeStatus:
+    time = ts[-1]
+    zero = jnp.zeros((), dtype=jnp.result_type(ts, y0.real, rtol))
+    return TransposeStatus(jnp.int32(0), time, time, zero, jnp.asarray(rtol, dtype=zero.dtype),
+                           jnp.int32(0), jnp.asarray(n_inner, dtype=jnp.int32), jnp.bool_(True))
+
+
+def _transpose_status(t0: Numeric, t1: Numeric, relative_residual: Array, rtol: Numeric,
+                      iterations: Array, n_inner: int | Array,
+                      covectors: tuple[Array, ...]) -> TransposeStatus:
+    finite = jnp.isfinite(relative_residual)
+    for covector in covectors:
+        finite = finite & jnp.all(jnp.isfinite(covector))
+    ok = finite & (relative_residual <= rtol)
+    return TransposeStatus(
+        jnp.where(ok, jnp.int32(0), jnp.int32(1)), jnp.asarray(t0), jnp.asarray(t1),
+        relative_residual, jnp.asarray(rtol, dtype=relative_residual.dtype),
+        jnp.asarray(iterations, dtype=jnp.int32), jnp.asarray(n_inner, dtype=jnp.int32), finite)
+
+
+def _relative_transpose_residual(next_ay: Array, ay: Array, rhs_scale: Array) -> Array:
+    # The fixed-point defect is the residual of the preconditioned equation.
+    # The infinity norm works for very small and large right-hand sides.
+    return jnp.max(jnp.abs(next_ay - ay), initial=0) / jnp.where(rhs_scale == 0, 1, rhs_scale)
+
+
+def _default_transpose_rtol(rtol: Numeric, state: Array) -> Array:
+    return jnp.maximum(rtol, 4 * float(jnp.finfo(state.real.dtype).eps))
+
+
+def _mask_failed_transpose(result, status: TransposeStatus):
+    return tree.map(lambda x: jnp.where(status.ok, x, _invalid_result(x)), result)
+
+
+def _after_adjoint(forward: ForwardStatus, initial: TransposeStatus, evaluate):
+    def reverse():
+        result, transpose = evaluate()
+        return _mask_failed_transpose(result, transpose), transpose
+
+    def skip():
+        result_shape, _ = eval_shape(evaluate)
+        return tree.map(_invalid_result, result_shape), initial
+
+    result, transpose = lax.cond(forward.ok, reverse, skip)
+    return result, AdjointStatus(forward, transpose)
 
 
 def checkpoint_grid(n_steps: int, r: int) -> list[int]:
@@ -118,7 +225,7 @@ class ParametrizedODE():
         self.man = man
         self.ambient_integrator = ambient_integrator_class(self)
         self.static_pars = static_pars
-        self.F_ymu_tol = 1e-8  # Relative tolerance for the constrained transpose solve.
+        self.F_ymu_tol = 1e-8  # Relative tolerance for the transpose solve.
 
     def name(self) -> str:
         """ name of the manifold.
@@ -236,10 +343,10 @@ class ParametrizedODE():
 
     def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
                             mu: Array, alp, rhs: Array, n_inner: int | Array,
-                            adjoint_rtol: Numeric) -> Array:
-        return self.solve_F_ymu_adj(
-            t1, t1 - t0, y0, y, mu, alp, rhs, jnp.zeros_like(mu), n_inner,
-            adjoint_rtol=adjoint_rtol)[0]
+                            adjoint_rtol: Numeric) -> tuple[Array, TransposeStatus]:
+        (covector, _), status = self._solve_F_ymu_adj(
+            t0, t1 - t0, y0, y, mu, alp, rhs, jnp.zeros_like(mu), n_inner, adjoint_rtol)
+        return covector, status
 
     def _project_adjoint(self, y: Array, covector: Array) -> Array:
         return self.man.aff_proj_T(y, covector)
@@ -252,7 +359,7 @@ class ParametrizedODE():
         Under JIT, failed floating-point results are NaN. Use
         ``forward_step_with_status`` for diagnostics under JIT.
         """
-        return _forward_result(*self.forward_step_with_status(
+        return _checked_result(*self.forward_step_with_status(
             t0, t1, y0, y, mu, alp, n_iters, forward_tolerances=forward_tolerances))
 
     @jit(static_argnums=(0,))
@@ -301,7 +408,7 @@ class ParametrizedODE():
             forward_tolerances=forward_tolerances)
         saved = {index: (states[i], multipliers[i]) for i, index in enumerate((0, *indices))}
         result = saved if path_payoff is None else (saved, path_sum)
-        return _forward_result(_after_forward(status, lambda: result), status)
+        return _checked_result(_after_forward(status, lambda: result), status)
 
     @jit(static_argnames=("self", "path_payoff"))
     def _forward_checkpoints[Params](
@@ -383,11 +490,11 @@ class ParametrizedODE():
 
     def _adjoint_step[Params, GradientState](
             self, carry: _AdjointCarry[GradientState], y0: Array, y1: Array, mu1: Array,
-            t0: Numeric, t1: Numeric, weight: Array, alp: Params, n_inner: int | Array,
+            i: Array, t0: Array, t1: Array, weight: Array, alp: Params, n_inner: int | Array,
             fg_path_pay_off: PathPayoff[Params] | None, path_cotangent: Array | None = None,
             *, adjoint_rtol: Numeric,
     ) -> _AdjointCarry[GradientState]:
-        a_i, path_sum, g_path_sum_a, g_phi_a = carry
+        a_i, path_sum, g_path_sum_a, g_phi_a, previous_status = carry
         h = t1 - t0
         abi = self.ambient_integrator
         if fg_path_pay_off is not None:
@@ -397,12 +504,32 @@ class ParametrizedODE():
             g_path_sum_a = tree.map(lambda total, grad: total + grad, g_path_sum_a, eg_path_a)
             a_i = a_i + eg_path_x
 
-        a_hat = self._solve_step_adjoint(t0, t1, y0, y1, mu1, alp, a_i, n_inner, adjoint_rtol)
+        a_hat, status = self._solve_step_adjoint(t0, t1, y0, y1, mu1, alp, a_i, n_inner, adjoint_rtol)
+        status = status._replace(
+            step=jnp.where(status.ok, jnp.int32(0), i), t0=t0, t1=t1,
+            relative_residual=status.relative_residual.astype(previous_status.relative_residual.dtype),
+            rtol=previous_status.rtol)
         a_i = self._project_adjoint(y0, a_hat + h * abi.Kx0_adj(t0, h, y0, y1, alp, a_hat))
         step_gradient = abi.Kalp_adj(t0, h, y0, y1, alp, a_hat)
         g_phi_a = tree.map(lambda total, grad: total + h * grad,
                            g_phi_a, self._gradient_state(step_gradient))
-        return a_i, path_sum, g_path_sum_a, g_phi_a
+        return a_i, path_sum, g_path_sum_a, g_phi_a, status
+
+    @staticmethod
+    def _reverse_steps[GradientState](
+            n: int | Array,
+            step: Callable[[Array, _AdjointCarry[GradientState]], _AdjointCarry[GradientState]],
+            carry: _AdjointCarry[GradientState], *, start: int = 0,
+    ) -> _AdjointCarry[GradientState]:
+        def cond(loop_state):
+            i, carry = loop_state
+            return (i < n) & carry[-1].ok
+
+        def body(loop_state):
+            i, carry = loop_state
+            return i + 1, step(i, carry)
+
+        return lax.while_loop(cond, body, (jnp.int32(start), carry))[1]
 
     @jit(static_argnames=("self", "fg_path_pay_off"))
     def _adjoint_trajectory[Params, GradientState](
@@ -420,10 +547,14 @@ class ParametrizedODE():
             j = n_steps - 1 - i
             previous = lax.cond(j == 0, lambda: y0, lambda: states[j - 1])
             return self._adjoint_step(carry, previous, states[j], multipliers[j],
-                                      ts[j], ts[j + 1], weights[j + 1], alp, n_inner,
+                                      j + 1, ts[j], ts[j + 1], weights[j + 1], alp, n_inner,
                                       fg_path_pay_off, path_cotangent, adjoint_rtol=adjoint_rtol)
 
-        return lax.fori_loop(0, n_steps, step, carry)
+        # Weighted contributions can promote the accumulator dtypes on the first step.
+        carry = step(jnp.int32(0), carry)
+        if n_steps == 1:
+            return carry
+        return self._reverse_steps(n_steps, step, carry, start=1)
 
     @jit(static_argnames=("self", "max_interval", "fg_path_pay_off"))
     def _adjoint_checkpoints[Params, GradientState](
@@ -441,7 +572,7 @@ class ParametrizedODE():
         # The checkpoint grid ends in a single step. Taking it before the loop
         # lets the accumulator dtypes promote once for mixed-precision inputs.
         carry = self._adjoint_step(carry, states[-2], states[-1], multipliers[-1],
-                                  ts[-2], ts[-1], weights[-1], alp, n_inner,
+                                  indices[-1], ts[-2], ts[-1], weights[-1], alp, n_inner,
                                   fg_path_pay_off, path_cotangent, adjoint_rtol=adjoint_rtol)
         if n_intervals == 1:
             return carry
@@ -475,12 +606,22 @@ class ParametrizedODE():
                 step = length - 1 - j
                 k = start + step
                 return self._adjoint_step(carry, ys[step], ys[step + 1], mus[step + 1],
-                                          ts[k], ts[k + 1], weights[k + 1], alp, n_inner,
+                                          k + 1, ts[k], ts[k + 1], weights[k + 1], alp, n_inner,
                                           fg_path_pay_off, path_cotangent, adjoint_rtol=adjoint_rtol)
 
-            return lax.fori_loop(0, length, backward, carry), ys, mus
+            return self._reverse_steps(length, backward, carry), ys, mus
 
-        return lax.fori_loop(1, n_intervals, segment, (carry, state_buffer, multiplier_buffer))[0]
+        def cond(loop_state):
+            i, (carry, _, _) = loop_state
+            return (i < n_intervals) & carry[-1].ok
+
+        def body(loop_state):
+            i, buffers = loop_state
+            return i + 1, segment(i, buffers)
+
+        _, (carry, _, _) = lax.while_loop(
+            cond, body, (jnp.int32(1), (carry, state_buffer, multiplier_buffer)))
+        return carry
 
     def adjoint_gradient[Params](
             self, alp: Params,
@@ -502,16 +643,17 @@ class ParametrizedODE():
         Return the unreduced integral in slot 4 and the total scalar objective
         in slot 5. Apply the reducer's pullback in a single adjoint sweep.
 
-        ``adjoint_rtol`` sets the constrained transpose solve's relative
-        tolerance. Plain Python calls use the current ``F_ymu_tol`` when the
-        argument is omitted. Under an outer JIT, pass the tolerance as a
-        numeric argument if it needs to vary across calls.
+        ``adjoint_rtol`` sets the transpose solve's relative tolerance.
+        The default is the current ``F_ymu_tol`` with a floor of four machine
+        epsilons for the state dtype. Under an outer JIT, pass the tolerance
+        as a numeric argument if it needs to vary across calls.
 
-        Raises ``StepConvergenceError`` for a failed forward grid in Python.
-        Under JIT, a failed grid returns NaNs in floating-point outputs. Use
-        ``adjoint_gradient_with_status`` to retrieve diagnostics.
+        Raises ``StepConvergenceError`` for a failed forward step or
+        ``TransposeConvergenceError`` for a failed transpose solve in Python.
+        Under JIT, either failure produces NaNs in floating-point outputs.
+        Use ``adjoint_gradient_with_status`` to retrieve diagnostics.
         """
-        return _forward_result(*self.adjoint_gradient_with_status(
+        return _checked_result(*self.adjoint_gradient_with_status(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
             store_trajectory=store_trajectory, path_reduce=path_reduce,
             forward_tolerances=forward_tolerances, adjoint_rtol=adjoint_rtol))
@@ -523,14 +665,13 @@ class ParametrizedODE():
             path_reduce: PathReducer | None = None,
             forward_tolerances: ForwardTolerances | None = None,
             adjoint_rtol: Numeric | None = None,
-    ) -> tuple[AdjointResult[Params], ForwardStatus]:
-        """Return the usual adjoint result and status. On failure the adjoint is skipped."""
-        if adjoint_rtol is None:
-            adjoint_rtol = self.F_ymu_tol
+    ) -> tuple[AdjointResult[Params], AdjointStatus]:
+        """Return the adjoint result and diagnostics for the forward and reverse sweeps."""
         return self._adjoint_gradient_with_status(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
             store_trajectory=store_trajectory, path_reduce=path_reduce,
-            forward_tolerances=forward_tolerances, adjoint_rtol=adjoint_rtol)
+            forward_tolerances=forward_tolerances, adjoint_rtol=adjoint_rtol,
+            default_rtol=self.F_ymu_tol)
 
     @jit(static_argnames=("self", "fg_path_pay_off", "fg_final_pay_off",
                           "quadrature", "store_trajectory", "path_reduce"))
@@ -538,11 +679,14 @@ class ParametrizedODE():
             self, alp: Params, fg_path_pay_off: PathPayoff[Params] | None,
             fg_final_pay_off: PayoffWithGradient[Params], ts: Array, n_inner: int | Array,
             quadrature: str, *, store_trajectory: bool, path_reduce: PathReducer | None,
-            forward_tolerances: ForwardTolerances | None, adjoint_rtol: Numeric,
-    ) -> tuple[AdjointResult[Params], ForwardStatus]:
+            forward_tolerances: ForwardTolerances | None, adjoint_rtol: Numeric | None,
+            default_rtol: Numeric,
+    ) -> tuple[AdjointResult[Params], AdjointStatus]:
         if path_reduce is not None and fg_path_pay_off is None:
             raise ValueError("path_reduce requires a path payoff")
         y0 = self.x_0(alp)
+        if adjoint_rtol is None:
+            adjoint_rtol = _default_transpose_rtol(default_rtol, y0)
         weights, include_initial = self._path_weights(
             ts, quadrature, fg_path_pay_off is not None)
         if store_trajectory:
@@ -562,6 +706,8 @@ class ParametrizedODE():
                 forward_tolerances=forward_tolerances)
             y_final = checkpoints[0][-1]
 
+        initial_transpose = _initial_transpose_status(ts, y0, n_inner, adjoint_rtol)
+
         def reverse():
             path_cotangent = None
             if path_reduce is not None:
@@ -576,7 +722,7 @@ class ParametrizedODE():
                     fg_path_pay_off, ts[0], y0, alp, weights[0], path_cotangent)
                 path_sum = path_sum + f_path
 
-            carry = (a_i, path_sum, g_path_sum_a, zero_gradient)
+            carry = (a_i, path_sum, g_path_sum_a, zero_gradient, initial_transpose)
             if store_trajectory:
                 carry = self._adjoint_trajectory(
                     carry, y0, trajectory, ts, weights, alp, n_inner,
@@ -586,7 +732,7 @@ class ParametrizedODE():
                 carry = self._adjoint_checkpoints(
                     carry, checkpoints, indices, max_interval, ts, weights, alp, n_inner,
                     fg_path_pay_off, path_cotangent, adjoint_rtol=adjoint_rtol)
-            a_i, path_sum, g_path_sum_a, g_phi_a = carry
+            a_i, path_sum, g_path_sum_a, g_phi_a, transpose = carry
             if store_trajectory or path_reduce is not None:
                 path_sum = path_integral
             if path_reduce is None:
@@ -598,12 +744,13 @@ class ParametrizedODE():
             total = tree.map(lambda final, path, field, initial: final + path + field + initial,
                              self._gradient_state(egf_alp0), g_path_sum_a, g_phi_a,
                              self._gradient_state(initial_gradient))
-            return (y0, self._adjoint_result_state(y_final, a_i), f_final, path_sum,
-                    f_final + reduced_path, egf_alp0, self._gradient_from_state(alp, g_path_sum_a),
-                    self._gradient_from_state(alp, g_phi_a), initial_gradient,
-                    self._gradient_from_state(alp, total))
+            result = (y0, self._adjoint_result_state(y_final, a_i), f_final, path_sum,
+                      f_final + reduced_path, egf_alp0, self._gradient_from_state(alp, g_path_sum_a),
+                      self._gradient_from_state(alp, g_phi_a), initial_gradient,
+                      self._gradient_from_state(alp, total))
+            return result, transpose
 
-        return _after_forward(status, reverse), status
+        return _after_adjoint(status, initial_transpose, reverse)
 
     def integrate_(self, alp: Array,
                    fg_path_pay_off: Callable[[Numeric, Array, Array],
@@ -612,7 +759,7 @@ class ParametrizedODE():
                                              tuple[Numeric, Array, Array]],
                    ts: Array, n_inner: int) ->\
             IntegrationResult:
-        return _forward_result(*self._integrate_legacy_with_status(
+        return _checked_result(*self._integrate_legacy_with_status(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner))
 
     @jit(static_argnames=("self", "fg_path_pay_off", "fg_final_pay_off"))
@@ -663,7 +810,7 @@ class ParametrizedODE():
         grid returns NaNs in floating-point outputs. Use ``integrate_with_status``
         to retrieve diagnostics.
         """
-        return _forward_result(*self.integrate_with_status(
+        return _checked_result(*self.integrate_with_status(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
             store_trajectory=store_trajectory, path_reduce=path_reduce,
             forward_tolerances=forward_tolerances))
@@ -735,50 +882,40 @@ class ParametrizedODE():
     ) -> tuple[Array, Array]:
         """Solve the preconditioned transpose system with a relative tolerance."""
         if adjoint_rtol is None:
-            adjoint_rtol = self.F_ymu_tol
-        return self._solve_kpp_inv_F_ymu_adj(t, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol)
+            adjoint_rtol = _default_transpose_rtol(self.F_ymu_tol, ry)
+        result, status = self._solve_kpp_inv_F_ymu_adj(
+            t, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol)
+        return _checked_result(_mask_failed_transpose(result, status), status)
 
     @jit(static_argnums=(0,))
     def _solve_kpp_inv_F_ymu_adj(
             self, t: Numeric, h: Numeric, y0: Array, y: Array, mu: Array, alp,
             ry: Array, rmu: Array, n_inner: int | Array, adjoint_rtol: Numeric,
-    ) -> tuple[Array, Array]:
+    ) -> tuple[tuple[Array, Array], TransposeStatus]:
         mnf = self.man
         abi = self.ambient_integrator
         rhs_scale = jnp.maximum(jnp.max(jnp.abs(ry), initial=0),
                                 jnp.max(jnp.abs(rmu), initial=0))
-        rhs_scale = jnp.where(rhs_scale == 0, 1, rhs_scale)
 
-        def cond_fn(carry: tuple[Array, Array, Array, Array]) -> Array:
-            _, _, i, relative_residual = carry
-            return (i < n_inner) & (relative_residual >= adjoint_rtol)
+        def update(ay):
+            projected = ay - mnf.d_constraint_adj(y, rmu + mnf.n_func_adj(y, ay))
+            return ry + mnf.x_n_func(y, projected, mu) + h * abi.Kx1_adj(t, h, y0, y, alp, projected)
 
-        def body_fn(carry: tuple[Array, Array, Array, Array]) -> tuple[Array, Array, Array, Array]:
-            ay, amu, i, _ = carry
-            amu = rmu
+        def cond(carry):
+            _, i, residual = carry
+            return (i < n_inner) & ((i == 0) | jnp.isfinite(residual)) & (residual >= adjoint_rtol)
 
-            ay_CpTNTamu = ay - mnf.d_constraint_adj(
-                y, amu + mnf.n_func_adj(y, ay)
-            )
+        def body(carry):
+            ay, i, _ = carry
+            next_ay = update(ay)
+            return next_ay, i + 1, _relative_transpose_residual(next_ay, ay, rhs_scale)
 
-            new_ay = (
-                ry
-                + mnf.x_n_func(y, ay_CpTNTamu, mu)
-                + h * abi.Kx1_adj(t, h, y0, y, alp, ay_CpTNTamu)
-            )
-
-            # The update is the preconditioned residual at the current iterate.
-            # The infinity norm avoids squaring very small or large cotangents.
-            relative_residual = jnp.max(jnp.abs(new_ay - ay), initial=0) / rhs_scale
-            return new_ay, amu, i + 1, relative_residual
-
-        initial = (
-            ry, rmu, jnp.int32(0),
-            jnp.asarray(jnp.inf, dtype=rhs_scale.dtype),
-        )
-        ay, amu, _, _ = lax.while_loop(cond_fn, body_fn, initial)
-
-        return ay, amu
+        initial_residual = jnp.asarray(jnp.inf, dtype=rhs_scale.dtype)
+        ay, iterations, _ = lax.while_loop(cond, body, (ry, jnp.int32(0), initial_residual))
+        # The stopping test measures the previous iterate. Verify the returned one.
+        residual = _relative_transpose_residual(update(ay), ay, rhs_scale)
+        result = ay, rmu
+        return result, _transpose_status(t, t + h, residual, adjoint_rtol, iterations, n_inner, result)
 
     @jit(static_argnums=(0,))
     def old_solve_kpp_inv_F_ymu_adj(
@@ -836,7 +973,17 @@ class ParametrizedODE():
             n_inner: int | Array, *, adjoint_rtol: Numeric | None = None,
     ) -> tuple[Array, Array]:
         """Solve the transpose system at a converged forward endpoint."""
-        return self.man.kpp_inv_adj(
-            y, mu,
-            *self.solve_kpp_inv_F_ymu_adj(
-                tf-h, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol=adjoint_rtol))
+        if adjoint_rtol is None:
+            adjoint_rtol = _default_transpose_rtol(self.F_ymu_tol, ry)
+        result, status = self._solve_F_ymu_adj(tf - h, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol)
+        return _checked_result(_mask_failed_transpose(result, status), status)
+
+    @jit(static_argnums=(0,))
+    def _solve_F_ymu_adj(
+            self, t: Numeric, h: Numeric, y0: Array, y: Array, mu: Array, alp,
+            ry: Array, rmu: Array, n_inner: int | Array, adjoint_rtol: Numeric,
+    ) -> tuple[tuple[Array, Array], TransposeStatus]:
+        candidate, status = self._solve_kpp_inv_F_ymu_adj(t, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol)
+        result = self.man.kpp_inv_adj(y, mu, *candidate)
+        finite = status.finite & jnp.all(jnp.isfinite(result[0])) & jnp.all(jnp.isfinite(result[1]))
+        return result, status._replace(step=jnp.where(finite, status.step, jnp.int32(1)), finite=finite)

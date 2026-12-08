@@ -22,4 +22,8 @@ JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscil
 
 The Section 7 runs use `tests/benettin_qr.py` for the QR comparison. Full-horizon ring runs use (T=4000) and (h=0.01). For a new optimization, choose an output directory with `--output`.
 
+The Section 7 script and the restart runner's `--weighted-positive-le` mode integrate each diagonal rate, divide by the grid duration, and sum the positive exponents with weights (0.85, 0.05, 0.05, 0.05). The historical Adam experiment uses the squared positive instantaneous payoff.
+
+The Stiefel Lyapunov base class uses an orthonormalized Gaussian frame with `frame_seed=0`. Set `frame_seed` to choose another draw or pass `initial_frame` for a prescribed initial frame, as in the rotating diagonal example.
+
 The paper artifacts are in `output/stiefel_lyapunov_section7/`. `selected_fit_table.pdf` and `.tex` summarize the three fits for ((m,D)=(5,0.0525),(5,0.2),(15,3.0)). `adjoint_storage_timing_table.pdf` and `.tex` report the integration and differentiation timings. Run histories are in the corresponding fit subdirectories, and the plotting and table scripts are in `helpers/` alongside the outputs.

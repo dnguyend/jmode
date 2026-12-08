@@ -2,12 +2,41 @@
 """
 # from functools import partial
 
+from collections.abc import Callable
+import math
 
 import jax
 import jax.numpy as jnp
+from jax import Array
 
+from ..utils.random import RandomKey
 from ..utils.utils import (cyclic_solve)
 from .global_manifold import GlobalManifold
+
+
+_DEFAULT_MAX_SAMPLE_ATTEMPTS = 4096
+
+
+def _sample_feasible(draw: Callable[[], Array], constraint: Callable[[Array], Array],
+                     tol: float, max_attempts: int) -> Array:
+    if not math.isfinite(tol) or tol < 0:
+        raise ValueError("tol must be finite and nonnegative")
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be positive")
+
+    best_residual = math.inf
+    for _ in range(max_attempts):
+        candidate = draw()
+        residual = float(jnp.max(jnp.abs(constraint(candidate))))
+        if residual <= tol:
+            return candidate
+        best_residual = min(best_residual, residual)
+
+    raise RuntimeError(
+        f"Could not sample a feasible linkage in {max_attempts} attempts. "
+        f"Best maximum absolute constraint residual was {best_residual:.6g} "
+        f"with tolerance {tol:.6g}."
+    )
 
 
 class CircularLinkage(GlobalManifold):
@@ -15,8 +44,10 @@ class CircularLinkage(GlobalManifold):
         self._base_point = base_point
         self.distances = self._calc_dist(base_point)
         self.mass = mass
-        self.shape = (3, self.distances.shape[0])
-        self.dim = 3*self.shape[1]
+        n = self.distances.shape[0]
+        self.shape = (3, n)
+        self.coshape = (n,)
+        self.dim = 2 * n
 
     def _calc_dist(self, x):
         return jnp.append(
@@ -218,15 +249,17 @@ class CircularLinkage(GlobalManifold):
             + self.cm1c_v1_v2_grad(x, ctdc, ct1mpp) \
             - self.x_dd_constraint(x,  omg, ct1mpp)
 
-    def rand_point(self, key, tol=1e-9, explore=.5):
+    def _draw_position(self, key: RandomKey, explore: float) -> Array:
+        return self.approx_nearest(self._base_point + explore * self.rand_ambient(key))
+
+    def rand_point(self, key: RandomKey, tol: float = 1e-9, explore: float = .5,
+                   *, max_attempts: int = _DEFAULT_MAX_SAMPLE_ATTEMPTS) -> Array:
+        """Sample a position with maximum absolute squared-edge residual at most tol.
+
+        Raise RuntimeError if no draw meets tol within max_attempts.
         """
-        """
-        y = self._base_point[...]
-        while True:
-            tmp = self.rand_ambient(key)
-            y = self.approx_nearest(self._base_point + explore*tmp)
-            if jnp.max(self.constraint(y)) < tol:
-                return y
+        return _sample_feasible(lambda: self._draw_position(key, explore),
+                                self.constraint, tol, max_attempts)
 
     def rand_vec(self, key, x):
         vec = self.rand_ambient(key)
@@ -242,7 +275,7 @@ class CircularLinkage(GlobalManifold):
         There is a quasi Newton move
         """
         y = q[...]
-        mu = jnp.zeros(y.shape[1])
+        mu = jnp.zeros(y.shape[1], dtype=y.dtype)
         
         for i in range(n_iter):
             ff0 = y - self.n_func(y, mu) - q
@@ -259,17 +292,26 @@ class TangentCircularLinkage(GlobalManifold):
     """
     def __init__(self, base_point, mass):
         self.base = CircularLinkage(base_point, mass)
-        self.shape = (2*base_point.shape[0], base_point.shape[1])
+        d, n = self.base.shape
+        self.shape = (2 * d, n)
+        self.coshape = (2, n)
+        self.dim = 2 * self.base.dim
 
     def name(self):
         return f"TangentBundleCircularLinkage({self.shape})"
 
-    def rand_point(self, key):
-        """random point on  manifold
+    def rand_point(self, key: RandomKey, tol: float = 1e-9, explore: float = .5,
+                   *, max_attempts: int = _DEFAULT_MAX_SAMPLE_ATTEMPTS) -> Array:
+        """Sample a position and velocity with both constraint residuals within tol.
+
+        Raise RuntimeError if no draw meets tol within max_attempts.
         """
-        x = self.base.rand_point(key)
-        v = self.base.rand_vec(key, x)
-        return jnp.concatenate([x, v], axis=0)
+        def draw():
+            x = self.base._draw_position(key, explore)
+            v = self.base.rand_vec(key, x)
+            return jnp.concatenate([x, v], axis=0)
+
+        return _sample_feasible(draw, self.constraint, tol, max_attempts)
 
     def rand_vec(self, key, x):
         """random tangent vector

@@ -7,7 +7,8 @@ import jax.numpy as jnp
 
 from .parametrized_ode import (
     AdjointResult, ForwardTolerances, IntegrationResult, Numeric, ParametrizedODE, PathPayoff,
-    PathReducer, PayoffWithGradient, Trajectory,
+    PathReducer, PayoffWithGradient, Trajectory, TransposeStatus, _checked_result, _default_transpose_rtol,
+    _mask_failed_transpose, _relative_transpose_residual, _transpose_status,
 )
 
 
@@ -28,9 +29,8 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
 
     def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
                             mu: Array, alp, rhs: Array, n_inner: int | Array,
-                            adjoint_rtol: Numeric) -> Array:
-        # The unconstrained solver uses a fixed iteration count.
-        return self.solve_F_ymu_adj(t0, t1 - t0, y0, y, alp, rhs, n_inner)
+                            adjoint_rtol: Numeric) -> tuple[Array, TransposeStatus]:
+        return self._solve_unconstrained_transpose(t0, t1 - t0, y0, y, alp, rhs, n_inner, adjoint_rtol)
 
     def _project_adjoint(self, y: Array, covector: Array) -> Array:
         return covector
@@ -85,9 +85,7 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
                          path_pay_off: Callable[[Numeric, Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]] | None,
                          final_pay_off: Callable[[Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]],
                          params: list) -> tuple[Numeric, Numeric, Array, Numeric, Numeric, Numeric, Numeric, Numeric]:
-        """ Euler method with a retraction
-        global_manifold need an approx_nearest and derivative
-        """
+        """Advance with Euler and evaluate the path payoff at right endpoints."""
         t_final, n_div = params
 
         path_sum = jnp.array(0.)
@@ -106,7 +104,8 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
             dx_i = dx_i + (dvfx + dvfa)*h
 
             if path_pay_off:
-                path_contrib = path_pay_off(t, x_i, alp, dx_i, dalp)
+                t_next = t_final * (j + 1) / n_div
+                path_contrib = path_pay_off(t_next, x_i, alp, dx_i, dalp)
                 path_sum += path_contrib[0]*h
                 d_path_sum += path_contrib[1]*h + path_contrib[2]*h
 
@@ -140,30 +139,28 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
         y0 = lax.fori_loop(0, n_iters, body_fn, y0)
         return y0
 
-    @jit(static_argnums=(0,))
     def solve_F_ymu_adj(
-            self, t: Numeric, h: Numeric,
-            y0: Array, y: Array,
-            alp: Array, ry: Array, n_inner: int) \
-            -> Array:
+            self, t: Numeric, h: Numeric, y0: Array, y: Array, alp: Array, ry: Array,
+            n_inner: int | Array, *, adjoint_rtol: Numeric | None = None) -> Array:
+        """Solve the unconstrained transpose system at a converged endpoint."""
+        if adjoint_rtol is None:
+            adjoint_rtol = _default_transpose_rtol(self.F_ymu_tol, ry)
+        result, status = self._solve_unconstrained_transpose(t, h, y0, y, alp, ry, n_inner, adjoint_rtol)
+        return _checked_result(_mask_failed_transpose(result, status), status)
+
+    @jit(static_argnums=(0,))
+    def _solve_unconstrained_transpose(
+            self, t: Numeric, h: Numeric, y0: Array, y: Array, alp: Array, ry: Array,
+            n_inner: int | Array, adjoint_rtol: Numeric) -> tuple[Array, TransposeStatus]:
         abi = self.ambient_integrator
 
-        ay = ry.copy()
+        def update(_, ay):
+            return ry + h * abi.Kx1_adj(t, h, y0, y, alp, ay)
 
-        def cond_fn(carry: tuple[Any, int]) -> bool:
-            _, i = carry
-            return i < n_inner
-
-        def body_fn(carry: tuple[Array, int]) -> tuple[Array, int]:
-            ay, i = carry
-            ay_CpTNTamu = ay
-
-            ay = ry + h*abi.Kx1_adj(t, h, y0, y, alp, ay_CpTNTamu)
-            return ay, i + 1
-
-        ay, _ = lax.while_loop(cond_fn, body_fn, (ay, 0))
-
-        return ay
+        ay = lax.fori_loop(0, n_inner, update, ry)
+        rhs_scale = jnp.max(jnp.abs(ry), initial=0)
+        residual = _relative_transpose_residual(update(0, ay), ay, rhs_scale)
+        return ay, _transpose_status(t, t + h, residual, adjoint_rtol, jnp.maximum(0, n_inner), n_inner, (ay,))
 
     @jit(static_argnums=(0,))
     def F_ymu(self, t: Numeric, h: Numeric,

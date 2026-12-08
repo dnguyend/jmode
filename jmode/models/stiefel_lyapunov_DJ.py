@@ -13,8 +13,10 @@ class StiefelLyapunovDJODE(StiefelLEODEBase):
     A(t) = exp(tJ) @ diag((1 + sum(alp**2)) * D0) @ exp(-tJ) + J.
     """
 
-    def __init__(self, man, ambient_integrator_class, static_pars):
-        super().__init__(man, ambient_integrator_class, static_pars)
+    def __init__(self, man, ambient_integrator_class, static_pars, *,
+                 initial_frame=None, frame_seed: int = 0):
+        super().__init__(man, ambient_integrator_class, static_pars,
+                         initial_frame=initial_frame, frame_seed=frame_seed)
         n = man.shape[0]
         self.Jpar = static_pars[0]
         self.JU, self.Js, self.JVh = jla.svd(self.Jpar, full_matrices=False)

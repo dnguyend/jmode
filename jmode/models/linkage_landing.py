@@ -51,15 +51,6 @@ class CircularLinkageLanding(ParametrizedODE):
              self.man.base.d_aff_proj(x, v, v)
              + self.man.base.aff_proj(x, 1/self.man.base.mass*(a_drift_1*t + a_drift_0))])
 
-    def da_x_0(self, alp, dalp):
-        """ return jax.jvp(self.x_0, (alp,), (dalp,))[1]
-        """
-        _, _, a_x = self._split_alpha(alp)
-        _, _, da_x = self._split_alpha(dalp)
-        return jnp.vstack(
-            [jnp.zeros_like(self.x_0_base),
-             self.man.base.aff_proj(self.x_0_base, da_x)])
-
     def da_x_0_T(self, alp, b):
         """ return jax.grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
         """
@@ -122,9 +113,4 @@ class CircularLinkageLanding(ParametrizedODE):
         retv = pp[:d, :] \
             + jax.grad(lambda v: ia(base.d_aff_proj(x, v, v), pp[d:, :]))(v)
         return jnp.vstack([retx, retv])
-
-    @jax.jit(static_argnums=(0,))
-    def initialize_mu(self):
-        _, n = self.man.base.shape
-        return jnp.zeros((2, n))
 

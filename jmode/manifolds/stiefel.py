@@ -3,7 +3,7 @@ from jax import Array, jit, jvp, vjp
 
 
 from ..utils.random import RandomKey
-from ..utils.utils import jpolar
+from ..utils.utils import jpolar, sym
 from .global_manifold import GlobalManifold
 
 
@@ -33,6 +33,11 @@ class Stiefel(GlobalManifold):
     @jit(static_argnums=(0,))
     def n_func(self, y: Array, mu: Array) -> Array:
         return 0.5*y@mu
+
+    @jit(static_argnums=(0,))
+    def n_func_adj(self, y: Array, pp: Array) -> Array:
+        """Return the Frobenius adjoint on the symmetric multiplier space."""
+        return sym(super().n_func_adj(y, pp))
 
     @jit(static_argnums=(0,))
     def approx_nearest(self, q: Array) -> Array:

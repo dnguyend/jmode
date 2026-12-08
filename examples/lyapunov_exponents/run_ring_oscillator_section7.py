@@ -21,6 +21,7 @@ M, P = 5, 4
 PHYSICAL_PARAMETERS = (1.0, 1.0, 1.82, 4.0, M)
 BASELINE_DAMPING = (0.0125, 0.0075, 0.0125, 0.0075, 0.0125)
 PAPER_QR_RATES = (0.1242, 0.0883, 0.0496, 0.0209)
+LYAPUNOV_WEIGHTS = (0.85, 0.05, 0.05, 0.05)
 # Keep the exact JAX seed-6 draw of (1, 0, ..., 0) plus uniform offsets in [-0.5, 0.5].
 # Of the eight draws tested, this gave the smallest maximum error against the paper's QR rates.
 INITIAL_STATE_SEED = 6
@@ -46,7 +47,11 @@ def saved_output(relative_path):
     return OUTPUT.parent / "archive" / OUTPUT.name / relative_path
 
 
-def create_problem(*, squared_payoff=True):
+def create_problem(*, squared_payoff: bool | None = None):
+    """Build the Section 7 ODE and vector payoff for use with make_rate_reducer.
+
+    An explicit squared_payoff flag selects a historical instantaneous payoff.
+    """
     n = 2 * M + 2
     manifold = StiefelWithState((n, P), jnp.array([1.0, 0.5]))
     ode = StiefelLyapunovEvolvingRingOscillatorODE(manifold, RK4, PHYSICAL_PARAMETERS)
@@ -54,16 +59,19 @@ def create_problem(*, squared_payoff=True):
     q0, _ = jnp.linalg.qr(jax.random.normal(jax.random.PRNGKey(INITIAL_FRAME_SEED), (n, P)))
     x0 = jnp.column_stack((z0, q0))
 
-    def cost(t, state, alp):
-        diagonal = jnp.diag(ode.bfun(t, state, alp))
-        positive = jnp.maximum(diagonal, 0.0)
-        return (jnp.square(positive) if squared_payoff else positive).sum()
+    if squared_payoff is None:
+        def path_payoff(t, state, alp):
+            return jnp.diag(ode.bfun(t, state, alp))
+    else:
+        def cost(t, state, alp):
+            positive = jnp.maximum(jnp.diag(ode.bfun(t, state, alp)), 0.0)
+            return (jnp.square(positive) if squared_payoff else positive).sum()
 
-    path_value_and_grad = jax.jit(jax.value_and_grad(cost, argnums=(1, 2)))
+        path_value_and_grad = jax.jit(jax.value_and_grad(cost, argnums=(1, 2)))
 
-    def path_payoff(t, state, alp):
-        value, (dx, da) = path_value_and_grad(t, state, alp)
-        return value, dx, da
+        def path_payoff(t, state, alp):
+            value, (dx, da) = path_value_and_grad(t, state, alp)
+            return value, dx, da
 
     def terminal_payoff(t, state, alp):
         return jnp.zeros((), dtype=state.dtype), jnp.zeros_like(state), jax.tree.map(jnp.zeros_like, alp)
@@ -75,53 +83,76 @@ def time_grid(horizon):
     return jnp.linspace(0.0, horizon, round(horizon / STEP_SIZE) + 1)
 
 
-def full_trajectory(ode, path_payoff, terminal_payoff, grid):
+def _grid_duration(grid):
+    duration = float(grid[-1] - grid[0]) if len(grid) >= 2 else 0.0
+    if not np.isfinite(duration) or duration <= 0:
+        raise ValueError("The Lyapunov grid must have positive finite duration")
+    return duration
+
+
+def make_rate_reducer(grid, weights=LYAPUNOV_WEIGHTS, *, positive=True):
+    """Convert integrated rates to a weighted sum of finite-time exponents."""
+    duration = _grid_duration(grid)
+    weights = jnp.asarray(weights)
+
+    def reduce_path(integrals):
+        rates = integrals / duration
+        return weights @ (jax.nn.relu(rates) if positive else rates)
+
+    return reduce_path
+
+
+def full_trajectory(ode, path_payoff, terminal_payoff, grid, *, path_reduce=None):
+    """Measure the chosen objective, Stiefel rates and same-trajectory QR rates."""
+    duration = _grid_duration(grid)
     weights = integration_weights(len(grid) - 1, grid[0], grid[-1], "simpson")
 
     @jax.jit
     def measure(d, x0):
         alp = (d, x0)
         (_, _, _, cost), (states, _) = ode.integrate(
-            alp, path_payoff, terminal_payoff, grid, N_INNER, "simpson", store_trajectory=True)
+            alp, path_payoff, terminal_payoff, grid, N_INNER, "simpson",
+            store_trajectory=True, path_reduce=path_reduce)
         diagonal = jax.lax.map(lambda tx: jnp.diag(ode.bfun(*tx, alp)),
                                (grid[1:], states), batch_size=256)
         rates = (weights[0] * jnp.diag(ode.bfun(grid[0], x0, alp))
-                 + weights[1:] @ diagonal) / EVALUATION_TIME
+                 + weights[1:] @ diagonal) / duration
 
         def qr_step(carry, inputs):
             frame, logs = carry
             t0, t1, z = inputs
-            _, trial = rk4_tangent(z, frame, d, t1 - t0, *PHYSICAL_PARAMETERS[:4])
+            _, trial = rk4_tangent(z, frame, d, t1 - t0, ode.a, ode.b, ode.omega, ode.sigma)
             frame, triangular = jnp.linalg.qr(trial)
             return (frame, logs + jnp.log(jnp.abs(jnp.diag(triangular)))), None
 
         z_before_step = jnp.concatenate((x0[None, :, 0], states[:-1, :, 0]), axis=0)
-        (_, logs), _ = jax.lax.scan(qr_step, (x0[:, 1:], jnp.zeros(P)),
+        frame = x0[:, 1:]
+        (_, logs), _ = jax.lax.scan(qr_step, (frame, jnp.zeros(frame.shape[1], dtype=frame.dtype)),
                                    (grid[:-1], grid[1:], z_before_step))
         constraint_error = jnp.max(jnp.abs(ode.man.constraint(states[-1])))
-        return cost, rates, logs / EVALUATION_TIME, constraint_error
+        return cost, rates, logs / duration, constraint_error
 
     return measure
 
 
-def fit_full_horizon(ode, path_payoff, terminal_payoff, grid, x0, damping, baseline_cost):
+def fit_full_horizon(ode, path_payoff, terminal_payoff, grid, x0, damping, baseline_cost, *,
+                     path_reduce):
     budget = float(damping.sum())
-    normalization = P * EVALUATION_TIME**2
 
     def value_and_gradient(d):
         alp = (jnp.asarray(d), x0)
         result = ode.adjoint_gradient(alp, path_payoff, terminal_payoff, grid, N_INNER,
-                                      "simpson", store_trajectory=True)
-        return float(result[4]) / normalization, np.asarray(result[-1][0]) / normalization
+                                      "simpson", store_trajectory=True, path_reduce=path_reduce)
+        return float(result[4]), np.asarray(result[-1][0])
 
     def objective(d):
         forward, _ = ode.integrate((d, x0), path_payoff, terminal_payoff, grid, N_INNER,
-                                   "simpson", store_trajectory=True)
-        return float(forward[-1]) / normalization
+                                   "simpson", store_trajectory=True, path_reduce=path_reduce)
+        return float(forward[-1])
 
     initial = np.asarray(damping)
     initial_cost, gradient = value_and_gradient(initial)
-    np.testing.assert_allclose(initial_cost, float(baseline_cost) / normalization, rtol=1e-12)
+    np.testing.assert_allclose(initial_cost, float(baseline_cost), rtol=1e-12)
 
     # A positive perturbation moves damping from site 2 to site 1 and preserves the budget.
     direction = jnp.array([1.0, -1.0, 0.0, 0.0, 0.0])
@@ -163,11 +194,13 @@ def main():
     ode, x0, path_payoff, terminal_payoff = create_problem()
     damping = jnp.asarray(BASELINE_DAMPING)
     grid = time_grid(EVALUATION_TIME)
-    measure = full_trajectory(ode, path_payoff, terminal_payoff, grid)
+    path_reduce = make_rate_reducer(grid)
+    measure = full_trajectory(ode, path_payoff, terminal_payoff, grid, path_reduce=path_reduce)
 
     cost, rates, qr_rates, error = measure(damping, x0)
     print(f"Section 7 baseline | damping {np.asarray(damping)} | rates {np.asarray(rates)}", flush=True)
-    fitted, optimization = fit_full_horizon(ode, path_payoff, terminal_payoff, grid, x0, damping, cost)
+    fitted, optimization = fit_full_horizon(ode, path_payoff, terminal_payoff, grid, x0, damping, cost,
+                                            path_reduce=path_reduce)
     print(f"Full-horizon fit status {optimization['status']}", flush=True)
 
     measurements = [("baseline", damping, cost, rates, qr_rates, error)]
@@ -178,13 +211,14 @@ def main():
         assert np.all(np.isfinite([value, *le, *qr])) and float(error) < 1e-10
         cases.append(dict(name=label, damping=np.asarray(d).tolist(), rates=np.asarray(le).tolist(),
                           qr_rates_same_trajectory=np.asarray(qr).tolist(),
-                          normalized_cost=float(value) / (P * EVALUATION_TIME**2)))
+                          normalized_cost=float(value)))
         print(f"{label} | cost {cases[-1]['normalized_cost']:.9g} | Stiefel {np.asarray(le)} | QR {np.asarray(qr)}",
               flush=True)
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     (OUTPUT / "section7_results.json").write_text(json.dumps(
         dict(physical_parameters=PHYSICAL_PARAMETERS, budget=float(damping.sum()),
+             objective="sum(c_i*max(I_i/T, 0))", weights=LYAPUNOV_WEIGHTS,
              initial_z=np.asarray(x0[:, 0]).tolist(), initial_state_seed=INITIAL_STATE_SEED,
              initial_state_selection="Smallest maximum absolute error from Table 7.1 QR rates among eight draws.",
              initial_frame=np.asarray(x0[:, 1:]).tolist(), initial_frame_seed=INITIAL_FRAME_SEED,

@@ -316,7 +316,8 @@ def jpolar_jvp(primals, tangents):
     isig = ev@((1/vsig)[:, None]*ev.T)
     # print(q@sig)
     m = ev.T@(q.T@dq + dq.T@q)@ev
-    return q@isig, dq@isig \
+    # Nested differentiation should use the custom rule for the primal value.
+    return jpolar(q), dq@isig \
         - q@ev@((1/vsig)[:, None]*(m/(vsig[:, None] + vsig[None, :]))*(1/vsig)[None, :])@ev.T
 
 
@@ -387,6 +388,9 @@ def cyclic_solve(diag_off, rhs):
     Returns:
         x satisfying A @ x = rhs
     """
+    dtype = jnp.result_type(diag_off, rhs)
+    diag_off = diag_off.astype(dtype)
+    rhs = rhs.astype(dtype)
     n = diag_off.shape[0]
     c = diag_off[-1, 1]
 
@@ -398,14 +402,15 @@ def cyclic_solve(diag_off, rhs):
     tdiag = tdiag.at[-1].add(-c * c / gamma)
 
     # Lower and upper diagonals of T
-    dl = jnp.zeros(n).at[1:].set(diag_off[:-1, 1])
-    du = jnp.zeros(n).at[:-1].set(diag_off[:-1, 1])
+    zeros = jnp.zeros(n, dtype=dtype)
+    dl = zeros.at[1:].set(diag_off[:-1, 1])
+    du = zeros.at[:-1].set(diag_off[:-1, 1])
 
     # u = gamma*e0 + c*e_{n-1}
-    u = jnp.zeros(n).at[0].set(gamma).at[-1].set(c)
+    u = zeros.at[0].set(gamma).at[-1].set(c)
 
     # v = e0 + (c/gamma)*e_{n-1}
-    v = jnp.zeros(n).at[0].set(1.0).at[-1].set(c / gamma)
+    v = zeros.at[0].set(1.0).at[-1].set(c / gamma)
 
     # Solve T y = rhs
     #       T z = u

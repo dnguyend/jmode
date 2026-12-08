@@ -9,7 +9,10 @@ import numpy as np
 
 from jmode.core.flax_parametrized_ode import NeuralParametrizedODE
 from jmode.core.mid_point import ImplicitMidPoint
-from jmode.core.parametrized_ode import ForwardTolerances, ParametrizedODE, StepConvergenceError
+from jmode.core.parametrized_ode import (
+    ForwardTolerances, ParametrizedODE, StepConvergenceError, TransposeConvergenceError,
+)
+from jmode.core.unconstrained_parametrized_ode import UnconstrainedParametrizedODE
 from jmode.manifolds.global_manifold import GlobalManifold
 
 
@@ -35,6 +38,15 @@ class LinearLineODE(ParametrizedODE):
 class ScaledLinearLineODE(LinearLineODE):
     def x_0(self, alp):
         return super().x_0(alp[0])
+
+
+class CenteredLineODE(LinearLineODE):
+    def vector_field(self, t, state, alp):
+        return self.static_pars[0] * (state - self.x_0(alp))
+
+
+class UnconstrainedCenteredODE(UnconstrainedParametrizedODE, CenteredLineODE):
+    pass
 
 
 class NeuralParameters(nnx.Module):
@@ -94,6 +106,7 @@ class ForwardConvergenceTests(unittest.TestCase):
                     a, None, recording_terminal, ts, 10, store_trajectory=stored))
                 result, status = compiled(alp)
                 self.assertTrue(np.isnan(result[-1]))
+                self.assertEqual(int(status.transpose.iterations), 0)
                 with self.assertRaises(StepConvergenceError):
                     status.raise_if_failed()
         jax.effects_barrier()
@@ -170,6 +183,70 @@ class ForwardConvergenceTests(unittest.TestCase):
 
 
 class AdjointTransposeTests(unittest.TestCase):
+    def test_transpose_cap_is_reported_even_when_forward_step_is_exact(self):
+        with jax.enable_x64():
+            ts = jnp.array([0., 1.])
+            alp = jnp.array(1.)
+            for ode_class in (CenteredLineODE, UnconstrainedCenteredODE):
+                for rate, cap, expected_residual in ((1., 1, .25), (4., 12, 8192.)):
+                    ode = ode_class(Line(), ImplicitMidPoint, [rate])
+
+                    def objective(a):
+                        return ode.integrate(a, None, terminal, ts, cap)[-1]
+
+                    _, jvp = jax.jvp(objective, (alp,), (jnp.ones_like(alp),))
+                    self.assertEqual(float(jvp), 1.)
+                    for stored in (False, True):
+                        with self.subTest(ode=ode_class, rate=rate, cap=cap, stored=stored):
+                            compiled = jax.jit(lambda a: ode.adjoint_gradient_with_status(
+                                a, None, terminal, ts, cap, store_trajectory=stored))
+                            result, status = compiled(alp)
+                            self.assertFalse(bool(status.ok))
+                            self.assertTrue(bool(status.forward.ok))
+                            self.assertEqual(float(status.forward.step_residual), 0.)
+                            self.assertEqual(float(status.forward.constraint_residual), 0.)
+                            self.assertTrue(bool(status.transpose.finite))
+                            self.assertEqual(int(status.transpose.step), 1)
+                            self.assertEqual(int(status.transpose.iterations), cap)
+                            self.assertEqual(int(status.transpose.iteration_limit), cap)
+                            self.assertEqual(float(status.transpose.relative_residual), expected_residual)
+                            self.assertTrue(np.isnan(result[-1]))
+                            with self.assertRaises(TransposeConvergenceError):
+                                ode.adjoint_gradient(alp, None, terminal, ts, cap, store_trajectory=stored)
+
+                for stored in (False, True):
+                    ode = ode_class(Line(), ImplicitMidPoint, [1.])
+                    result, status = ode.adjoint_gradient_with_status(
+                        alp, None, terminal, ts, 64, store_trajectory=stored)
+                    self.assertTrue(bool(status.ok))
+                    self.assertLessEqual(float(status.transpose.relative_residual), ode.F_ymu_tol)
+                    np.testing.assert_allclose(result[-1], 1., rtol=1e-8, atol=0)
+
+    def test_transpose_failure_reports_the_interval_where_the_sweep_stopped(self):
+        with jax.enable_x64():
+            ode = CenteredLineODE(Line(), ImplicitMidPoint, [4.])
+            ts = jnp.array([0., .0625, 1.0625, 1.125])
+            for stored in (False, True):
+                result, status = ode.adjoint_gradient_with_status(
+                    jnp.array(1.), None, terminal, ts, 12, store_trajectory=stored)
+                self.assertTrue(bool(status.forward.ok))
+                self.assertFalse(bool(status.transpose.ok))
+                self.assertEqual(int(status.transpose.step), 2)
+                self.assertEqual(float(status.transpose.t0), .0625)
+                self.assertEqual(float(status.transpose.t1), 1.0625)
+                self.assertTrue(np.isnan(result[-1]))
+
+    def test_candidate_at_the_transpose_cap_can_satisfy_the_tolerance(self):
+        with jax.enable_x64():
+            ode = CenteredLineODE(Line(), ImplicitMidPoint, [1.])
+            ts = jnp.array([0., 1.])
+            result, status = ode.adjoint_gradient_with_status(
+                jnp.array(1.), None, terminal, ts, 1, adjoint_rtol=.25)
+            self.assertTrue(bool(status.ok))
+            self.assertEqual(int(status.transpose.iterations), 1)
+            self.assertEqual(float(status.transpose.relative_residual), .25)
+            self.assertEqual(float(result[-1]), .75)
+
     def test_gradient_is_accurate_across_payoff_scales(self):
         with jax.enable_x64():
             ode = ScaledLinearLineODE(Line(), ImplicitMidPoint, [1.])

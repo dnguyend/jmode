@@ -139,8 +139,9 @@ class aMLP(nnx.Module):
         self.linear3.kernel[...] = jnp.zeros_like(self.linear3.kernel[...])
         self.linear3.bias[...] = jnp.zeros_like(self.linear3.bias[...])
 
-    @jit(static_argnums=(0,))
+    @jit
     def __call__(self, x: Array) -> Array:
+        """Evaluate with the current network parameters."""
         return self.linear3(
             nnx.swish(self.linear2(nnx.swish(self.linear1(x[:-1, :]@x[-1, :])))))@x
 

@@ -1,20 +1,23 @@
 from abc import ABC, abstractmethod
 
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
 from jax import jit
 
 from ..core.parametrized_ode import ParametrizedODE
-from ..utils.utils import expmv_antisymmetric_thin
+from ..utils.random import RandomKey
 
 
 class StiefelLEODEBase(ParametrizedODE, ABC):
     """Stiefel dynamics driven by the subclass's ``Ax(t, x, alp)``."""
 
-    def __init__(self, man, ambient_integrator_class, static_pars):
+    def __init__(self, man, ambient_integrator_class, static_pars, *,
+                 initial_frame=None, frame_seed: int = 0):
         super().__init__(man, ambient_integrator_class, static_pars)
-        n, p = man.shape
-        self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
+        if initial_frame is None:
+            initial_frame = man.rand_ambient(RandomKey(frame_seed))
+        self.x_0_base = jnp.asarray(initial_frame)
+        if self.x_0_base.shape != tuple(man.shape):
+            raise ValueError(f"Expected initial frame shape {man.shape}, got {self.x_0_base.shape}")
 
     def name(self):
         return type(self).__name__
@@ -25,7 +28,7 @@ class StiefelLEODEBase(ParametrizedODE, ABC):
         return B - B.T
 
     def x_0(self, alp):
-        """Return the initial Stiefel frame."""
+        """Orthonormalize the supplied frame or the reproducible Gaussian draw."""
         return self.man.approx_nearest(self.x_0_base)
 
     @abstractmethod

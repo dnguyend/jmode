@@ -11,8 +11,10 @@ class StiefelLyapunovRingOscillatorODE(StiefelLEODEBase):
     Call ``initialize_z`` before tracing the operator.
     """
 
-    def __init__(self, man, ambient_integrator_class, static_pars):
-        super().__init__(man, ambient_integrator_class, static_pars)
+    def __init__(self, man, ambient_integrator_class, static_pars, *,
+                 initial_frame=None, frame_seed: int = 0):
+        super().__init__(man, ambient_integrator_class, static_pars,
+                         initial_frame=initial_frame, frame_seed=frame_seed)
         self.a, self.b, self.omega, self.sigma = static_pars[:4]
         self.m = static_pars[4]
 
