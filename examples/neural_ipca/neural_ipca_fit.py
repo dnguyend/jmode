@@ -23,9 +23,8 @@ def fast_cost(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg):
 def loss_fn(alp: NeuralManifoldParameters,
             ode: NeuralIpcaODE,
             RR: jnp.ndarray, ZR: jnp.ndarray, ZZ: jnp.ndarray,
-            l2reg, extra_cfg):
-    """ Objective function
-    """
+            l2reg, extra_cfg, *, return_status: bool = False):
+    """Return the loss, gradient and final state, with optional solver diagnostics."""
     t0 = extra_cfg[0]
     t_end = extra_cfg[1]
     n_inner = extra_cfg[-1]
@@ -33,16 +32,20 @@ def loss_fn(alp: NeuralManifoldParameters,
     h = (t_end - t0) / n_time
     ts = t0 + jnp.arange(n_time + 1) / n_time * (t_end - t0)
 
-    ret = ode.adjoint_gradient(alp,
-                               lambda t, w, alp: (
-                                   fast_cost(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg),
-                                   *jax.grad(fast_cost, argnums=(1, 2))(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg)),
-                               lambda t, w, alp: (
-                                   0., jnp.zeros_like(w),
-                                   jax.tree.map(jnp.zeros_like, alp)),
-                               ts, n_inner)
+    adjoint = ode.adjoint_gradient_with_status if return_status else ode.adjoint_gradient
+    result = adjoint(
+        alp,
+        lambda t, w, alp: (
+            fast_cost(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg),
+            *jax.grad(fast_cost, argnums=(1, 2))(t, w, alp, ode, RR, ZR, ZZ, t0, h, l2reg)),
+        lambda t, w, alp: (0., jnp.zeros_like(w), jax.tree.map(jnp.zeros_like, alp)),
+        ts, n_inner,
+    )
 
-    return ret[4], ret[-1], ret[1]
+    if return_status:
+        result, status = result
+        return result[4], result[-1], result[1], status
+    return result[4], result[-1], result[1]
 
 
 @jax.jit(static_argnums=(1, 6))
