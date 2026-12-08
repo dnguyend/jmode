@@ -15,18 +15,10 @@ pip install -r requirements.txt
 ```
 to install the required support packages. Note we are not installing jmode itself.
 
-Most scripts to run are in mydir/jmode/tests. In particular we want to run the jupyter notebook mydir/jmode/tests/neural_ipca.ipynb. 
+Example notebooks are in `examples/`, including `examples/neural_ipca/neural_ipca.ipynb`. From the repository root, start Jupyter with the checkout on `PYTHONPATH`.
 
-There maybe a way to run it in VSCODE but I am not familiar - Here is how I do it:
-* Again, assume you clone the package under mydir. On a terminal type
 ```bash
-export PYTHONPATH mydir/jmode
-```
-This tells Python to look for the package under mydir/jmode.
-
-cd to mydir/jmode type 
-```bash
-jupyter notebook
+PYTHONPATH="$PWD" jupyter notebook
 ```
 This will run the notebook as a server - on the screen you will see something like 
 ```

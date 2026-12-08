@@ -4,13 +4,13 @@
 
 ## Run the notebook
 
-From `/workspace/jmode`, launch JupyterLab with the repository on `PYTHONPATH` and open `examples/constrained_dynamics/ConstrainedDynamics.ipynb`.
+From the repository root, launch JupyterLab and open `examples/constrained_dynamics/ConstrainedDynamics.ipynb`.
 
 ```bash
-PYTHONPATH=/workspace/jmode python -m jupyterlab --ip=0.0.0.0 --no-browser
+PYTHONPATH="$PWD" python -m jupyterlab --ip=0.0.0.0 --no-browser
 ```
 
-`linkage_animation.py` uses the fitted parameters to replay the motion. It saves animations, snapshots, and trajectory plots. The notebook writes these and the training figures under `/workspace/jmode/output/constrained_dynamics/`.
+`linkage_animation.py` uses the fitted parameters to replay the motion. The notebook writes animations, snapshots, trajectory plots, and training figures under `output/constrained_dynamics/` in the checkout.
 
 ## Compare the adjoint with JVPs
 

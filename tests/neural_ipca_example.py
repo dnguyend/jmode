@@ -42,7 +42,7 @@ from jmode.utils.utils import (grand, make_complement_basis,
 
 jax.config.update("jax_enable_x64", True)
 
-OUTPUT_DIR = Path("/workspace/jmode/output/neural_ipca")
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "output" / "neural_ipca"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 data_file = OUTPUT_DIR / "ipca_panels.npz"
 save_tag = OUTPUT_DIR / "ipca_panels"
