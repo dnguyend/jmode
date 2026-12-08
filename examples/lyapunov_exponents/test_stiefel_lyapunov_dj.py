@@ -59,7 +59,9 @@ def test_stiefel_lyapunov_dj():
 
     b_final = ode.bfun(t_final, x_final, alp)
     np.testing.assert_allclose(jnp.tril(b_final, -1), 0.0, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(jnp.diag(b_final), jnp.diag(x_final.T @ ode.Ax(t_final, x_final, alp)))
+    # The exact diagonal can contain zeros.
+    np.testing.assert_allclose(jnp.diag(b_final), jnp.diag(x_final.T @ ode.Ax(t_final, x_final, alp)),
+                               rtol=0, atol=1e-12)
     np.testing.assert_allclose(x_final.T @ x_final, np.eye(p), rtol=0, atol=1e-12)
     np.testing.assert_allclose(x_final, x_exact, rtol=0, atol=1e-4)
     np.testing.assert_equal(float(terminal), 0.0)
