@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.lyapunov_exponents import run_ring_oscillator_section7 as section7
+from examples.lyapunov_exponents.run_ring_oscillator_section7 import write_json as write_json
 
 
 BUDGET = 2.0
@@ -19,17 +20,8 @@ BETA1, BETA2, EPSILON = 0.9, 0.999, 1e-8
 OUTPUT = section7.OUTPUT / "m5_D2_projected_adam"
 
 
-def write_json(path, data):
-    pending = path.with_suffix(".tmp")
-    pending.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-    pending.replace(path)
-
-
 def project_budget(damping, budget=BUDGET):
-    ordered = np.sort(damping)[::-1]
-    thresholds = (np.cumsum(ordered) - budget) / np.arange(1, damping.size + 1)
-    last = np.flatnonzero(ordered > thresholds)[-1]
-    return np.maximum(damping - thresholds[last], 0.0)
+    return section7.project_budget(damping, budget)
 
 
 def write_convergence(output, run, title):

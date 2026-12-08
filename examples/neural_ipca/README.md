@@ -49,3 +49,5 @@ Previous runs and reports are under `output/archive/neural_ipca/`.
 ### Solver convergence
 
 The expanding-window notebook defaults to `n_inner = 10`. This caps the number of iterations per ODE step for both the forward and transpose solves. If an error reports that a solve reached the cap with a residual above tolerance, try increasing `n_inner` in the settings cell and rerun the affected fit. A converging solve can then take more iterations to meet its tolerance.
+
+The large synthetic notebook defaults to `n_inner = 20` so the implicit midpoint steps meet the residual tolerance from the perturbed starting parameters. The accuracy and training cells report which solve failed and its residual if the cap is reached.

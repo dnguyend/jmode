@@ -34,5 +34,36 @@ The specific http will be on your screen. Copy and paste that link to your brows
 *  Also in the training loop put a smaller value to your train_steps - currently set to 1000.
 * Just run cell by cell. The next to last blook will take much time as it trains the model.
 
+## Reproduce the paper experiments
+
+From the repository root, after installing the requirements, run
+
+```bash
+python scripts/reproduce_paper.py --smoke
+python scripts/reproduce_paper.py --full
+```
+
+The smoke run exercises each workflow with smaller cases and fewer updates, and writes to `output/paper_smoke/`.
+The full run writes to `output/paper/` and uses double precision on JAX's CPU backend.
+It runs the RK4 linkage fits, the RK4 and implicit-midpoint accuracy sweep, the three Section 7 SLSQP fits and two timing cases, and the Neural IPCA experiments.
+The IPCA panel is regenerated from the included design statistics and generating checkpoint using the recorded Gaussian noise scale and seed.
+
+Find the PDF figures and LaTeX table fragments in `paper_files/` inside the run directory.
+The stage directories contain the numerical results and logs. `manifest.json` records the software versions and identifies the code and inputs.
+The full run can take hours. To continue the same run after an interruption, use
+
+```bash
+python scripts/reproduce_paper.py --full --resume
+```
+
+Use `--output-dir PATH` for another destination and pass the same path when resuming.
+A resumed run reuses completed stages, completed linkage accuracy cases, and completed IPCA expanding windows.
+An interrupted SLSQP stage reruns from its recorded initial point. Its partial history remains under `.work/`.
+
+The Section 7 presets specify the initial states, frames, and damping vectors.
+Case (a) has a cumulative cap of 100 SLSQP iterations. Cases (b) and (c) use the original cap of 10 SLSQP runs, which took one major iteration each in the reported experiments.
+A fresh run recomputes the costs and gradients. The archived case (a) resumed after an interruption at iteration 4. The runner starts a fresh fit from the initial damping vector.
+Fitted values and the simulated IPCA panel can vary with the numerical environment. Wall times depend on the CPU.
+
 
 

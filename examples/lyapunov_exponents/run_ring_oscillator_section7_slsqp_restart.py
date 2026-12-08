@@ -12,7 +12,7 @@ import numpy as np
 from scipy.optimize import LinearConstraint, minimize
 
 from examples.lyapunov_exponents import run_ring_oscillator_section7 as section7
-from examples.lyapunov_exponents.run_ring_oscillator_section7_adam import project_budget, write_json
+from examples.lyapunov_exponents.run_ring_oscillator_section7 import project_budget, write_json
 
 
 FTOL = 1e-12
@@ -62,66 +62,77 @@ class NonfiniteGradient(Exception):
 
 
 def optimize(output, iteration_limit, equal_start, linear_payoff=False, weighted_le=False,
-             positive_exponents=False, run_limit=None, alternating_start=None, resume_from=None):
-    settings_file = LINEAR_LADDER if linear_payoff else SETTINGS
-    if weighted_le and alternating_start is None:
-        settings_file = WEIGHTED_LE_LADDER
-    settings = json.loads(section7.saved_output(settings_file).read_text())
-    if weighted_le and alternating_start is not None:
-        objective_settings = json.loads(section7.saved_output(WEIGHTED_LE_LADDER).read_text())
-        settings.update(weights=objective_settings["weights"], objective=objective_settings["objective"])
-    cached_start = None
-    if alternating_start is not None:
-        start = np.resize(alternating_start, settings["m"])
-        budget = float(sum(Decimal(str(value)) for value in start))
-        expected_cost = starting_point_file = None
-    elif equal_start is None and positive_exponents:
-        baseline = json.loads(section7.saved_output(PAPER_BASELINE).read_text())
-        initial = next(row for row in baseline["cases"] if row["name"] == "baseline")
-        start = np.asarray(section7.BASELINE_DAMPING)
-        np.testing.assert_array_equal(start, initial["damping"])
-        budget = float(sum(Decimal(str(value)) for value in start))
-        expected_cost = float(np.asarray(settings["weights"]) @ np.maximum(initial["rates"], 0))
-        starting_point_file = PAPER_BASELINE
-    elif equal_start is None:
-        previous = json.loads(section7.saved_output(PREVIOUS_RUN).read_text())
-        budget = previous["budget"]
-        start = np.array(previous["best"]["d"])
-        expected_cost = previous["best"]["cost"]
-        starting_point_file = PREVIOUS_RUN
-    else:
-        budget = equal_start
-        start = np.full(settings["m"], float(Decimal(str(budget)) / settings["m"]))
-        expected_cost = starting_point_file = None
-        if positive_exponents:
-            ladder_files = ()
-        elif linear_payoff or weighted_le:
-            ladder_files = (settings_file,)
+             positive_exponents=False, run_limit=None, alternating_start=None, resume_from=None, *, preset=None):
+    if preset is None:
+        settings_file = LINEAR_LADDER if linear_payoff else SETTINGS
+        if weighted_le and alternating_start is None:
+            settings_file = WEIGHTED_LE_LADDER
+        settings = json.loads(section7.saved_output(settings_file).read_text())
+        if weighted_le and alternating_start is not None:
+            objective_settings = json.loads(section7.saved_output(WEIGHTED_LE_LADDER).read_text())
+            settings.update(weights=objective_settings["weights"], objective=objective_settings["objective"])
+        cached_start = None
+        if alternating_start is not None:
+            start = np.resize(alternating_start, settings["m"])
+            budget = float(sum(Decimal(str(value)) for value in start))
+            expected_cost = starting_point_file = None
+        elif equal_start is None and positive_exponents:
+            baseline = json.loads(section7.saved_output(PAPER_BASELINE).read_text())
+            initial = next(row for row in baseline["cases"] if row["name"] == "baseline")
+            start = np.asarray(section7.BASELINE_DAMPING)
+            np.testing.assert_array_equal(start, initial["damping"])
+            budget = float(sum(Decimal(str(value)) for value in start))
+            expected_cost = float(np.asarray(settings["weights"]) @ np.maximum(initial["rates"], 0))
+            starting_point_file = PAPER_BASELINE
+        elif equal_start is None:
+            previous = json.loads(section7.saved_output(PREVIOUS_RUN).read_text())
+            budget = previous["budget"]
+            start = np.array(previous["best"]["d"])
+            expected_cost = previous["best"]["cost"]
+            starting_point_file = PREVIOUS_RUN
         else:
-            ladder_files = (SETTINGS, REFINED_LADDER)
-        for filename in ladder_files:
-            ladder_path = section7.saved_output(filename)
-            if not ladder_path.exists():
-                continue
-            ladder = json.loads(ladder_path.read_text())
-            keys = ("m", "p", "T", "h", "n_inner", "integrator", "quadrature", "initial_z", "initial_frame")
-            if any(ladder[key] != settings[key] for key in keys):
-                continue
-            for row in ladder["evaluations"]:
-                if row["D"] == budget and row["damping"] == start.tolist():
-                    cached_start = row
-                    expected_cost = row["cost"]
-                    starting_point_file = filename
+            budget = equal_start
+            start = np.full(settings["m"], float(Decimal(str(budget)) / settings["m"]))
+            expected_cost = starting_point_file = None
+            if positive_exponents:
+                ladder_files = ()
+            elif linear_payoff or weighted_le:
+                ladder_files = (settings_file,)
+            else:
+                ladder_files = (SETTINGS, REFINED_LADDER)
+            for filename in ladder_files:
+                ladder_path = section7.saved_output(filename)
+                if not ladder_path.exists():
+                    continue
+                ladder = json.loads(ladder_path.read_text())
+                keys = ("m", "p", "T", "h", "n_inner", "integrator", "quadrature", "initial_z", "initial_frame")
+                if any(ladder[key] != settings[key] for key in keys):
+                    continue
+                for row in ladder["evaluations"]:
+                    if row["D"] == budget and row["damping"] == start.tolist():
+                        cached_start = row
+                        expected_cost = row["cost"]
+                        starting_point_file = filename
+                        break
+                if cached_start is not None:
                     break
-            if cached_start is not None:
-                break
-    section7.M = settings["m"]
-    section7.PHYSICAL_PARAMETERS = (*section7.PHYSICAL_PARAMETERS[:4], section7.M)
-    section7.INITIAL_Z = settings["initial_z"]
-    ode, x0, path, terminal = section7.create_problem(squared_payoff=None if weighted_le else not linear_payoff)
-    np.testing.assert_array_equal(x0[:, 0], settings["initial_z"])
-    np.testing.assert_array_equal(x0[:, 1:], settings["initial_frame"])
-    grid = section7.time_grid(settings["T"])
+        section7.M = settings["m"]
+        section7.PHYSICAL_PARAMETERS = (*section7.PHYSICAL_PARAMETERS[:4], section7.M)
+        section7.INITIAL_Z = settings["initial_z"]
+        ode, x0, path, terminal = section7.create_problem(squared_payoff=None if weighted_le else not linear_payoff)
+        np.testing.assert_array_equal(x0[:, 0], settings["initial_z"])
+        np.testing.assert_array_equal(x0[:, 1:], settings["initial_frame"])
+        grid = section7.time_grid(settings["T"])
+    else:
+        settings = preset
+        settings_file = "section7_cases.json"
+        cached_start = expected_cost = starting_point_file = None
+        start = np.asarray(settings["initial_d"], dtype=float)
+        budget = settings["budget"]
+        weighted_le = positive_exponents = True
+        ode, x0, path, terminal = section7.create_problem(
+            m=settings["m"], initial_z=settings["initial_z"], initial_frame=settings["initial_frame"])
+        grid = section7.time_grid(settings["T"], settings["h"])
     norm = settings["p"] * settings["T"]**(1 if linear_payoff else 2)
     integration_options = {"store_trajectory": True}
     if weighted_le:
@@ -372,8 +383,13 @@ def optimize(output, iteration_limit, equal_start, linear_payoff=False, weighted
         best["root_cost"] = math.sqrt(verified)
     np.testing.assert_allclose(verified, best["cost"], rtol=1e-12, atol=0)
     record["verified_best_cost"] = verified
+    if preset is not None:
+        for label, damping in (("initial", record["initial_d"]), ("best", best["d"])):
+            g = gradient(np.asarray(damping))
+            record[f"{label}_lyapunov"]["gradient"] = g.tolist() if np.isfinite(g).all() else None
     write_json(checkpoint, record)
     print(f"{record['status']} | best {best}", flush=True)
+    return record
 
 
 def main():

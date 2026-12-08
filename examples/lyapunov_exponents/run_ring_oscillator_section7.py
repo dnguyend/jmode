@@ -47,16 +47,33 @@ def saved_output(relative_path):
     return OUTPUT.parent / "archive" / OUTPUT.name / relative_path
 
 
-def create_problem(*, squared_payoff: bool | None = None):
+def write_json(path, data):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    pending.replace(path)
+
+
+def project_budget(damping, budget):
+    ordered = np.sort(damping)[::-1]
+    thresholds = (np.cumsum(ordered) - budget) / np.arange(1, damping.size + 1)
+    last = np.flatnonzero(ordered > thresholds)[-1]
+    return np.maximum(damping - thresholds[last], 0.0)
+
+
+def create_problem(*, squared_payoff: bool | None = None, m=None, initial_z=None, initial_frame=None):
     """Build the Section 7 ODE and vector payoff for use with make_rate_reducer.
 
     An explicit squared_payoff flag selects a historical instantaneous payoff.
     """
-    n = 2 * M + 2
-    manifold = StiefelWithState((n, P), jnp.array([1.0, 0.5]))
-    ode = StiefelLyapunovEvolvingRingOscillatorODE(manifold, RK4, PHYSICAL_PARAMETERS)
-    z0 = ode.initialize_z(INITIAL_Z)
-    q0, _ = jnp.linalg.qr(jax.random.normal(jax.random.PRNGKey(INITIAL_FRAME_SEED), (n, P)))
+    m = M if m is None else m
+    n = 2 * m + 2
+    if initial_frame is None:
+        q0, _ = jnp.linalg.qr(jax.random.normal(jax.random.PRNGKey(INITIAL_FRAME_SEED), (n, P)))
+    else:
+        q0 = jnp.asarray(initial_frame)
+    manifold = StiefelWithState((n, q0.shape[1]), jnp.array([1.0, 0.5]))
+    ode = StiefelLyapunovEvolvingRingOscillatorODE(manifold, RK4, (*PHYSICAL_PARAMETERS[:4], m))
+    z0 = ode.initialize_z(INITIAL_Z if initial_z is None else initial_z)
     x0 = jnp.column_stack((z0, q0))
 
     if squared_payoff is None:
@@ -79,8 +96,9 @@ def create_problem(*, squared_payoff: bool | None = None):
     return ode, x0, path_payoff, terminal_payoff
 
 
-def time_grid(horizon):
-    return jnp.linspace(0.0, horizon, round(horizon / STEP_SIZE) + 1)
+def time_grid(horizon, step_size=None):
+    step_size = STEP_SIZE if step_size is None else step_size
+    return jnp.linspace(0.0, horizon, round(horizon / step_size) + 1)
 
 
 def _grid_duration(grid):
