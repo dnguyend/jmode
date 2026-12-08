@@ -2,7 +2,6 @@ from typing import Type
 
 from jax import jit, Array
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
 
 from ..manifolds.stiefel import Stiefel
 
@@ -77,23 +76,17 @@ class ParametrizedStiefelODEDemo(ParametrizedODE):
         return self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
 
     @jit(static_argnums=(0,))
-    def da_x_0(self, alp: Array, dalp: Array) -> Array:
+    def da_x_0(self, alp: Array, dalp: Array) -> tuple[Array, Array]:
         _, _, a_x = self._split_alpha(alp)
         _, _, da_x = self._split_alpha(dalp)
-
-        ret = self.man.d_approx_nearest(self.x_0_base + a_x, da_x)
-        return ret
+        return self.man.d_approx_nearest(self.x_0_base + a_x, da_x)
 
     @jit(static_argnums=(0,))
     def da_x_0_T(self, alp: Array, b: Array) -> Array:
         n, p = self.man.shape
         _, _, a_x = self._split_alpha(alp)
-
-        q = self.x_0_base + a_x
-        ei, ev = jla.eigh(q.T@q)
-        c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        
-        return jnp.zeros_like(alp).at[4*n*p-2:].set((((b@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@c)@ev.T).reshape(-1))
+        pullback = self.man.d_approx_nearest_T(self.x_0_base + a_x, b)
+        return jnp.zeros_like(alp).at[4*n*p-2:].set(pullback.reshape(-1))
 
     @jit(static_argnums=(0,))
     def dxa_vector_field(self, t: Numeric, x: Array,

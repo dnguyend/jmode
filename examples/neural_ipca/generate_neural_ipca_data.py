@@ -137,7 +137,7 @@ def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
     weights, _ = ode._path_weights(ts, "right", True)
 
     @jax.jit
-    def checked_evaluate(alp, RR, ZR, ZZ):
+    def checked_evaluate(alp, RR, ZR, ZZ, adjoint_rtol):
         y0 = ode.x_0(alp)
         _, _, trajectory, status = ode._forward_grid(
             y0, alp, None, ts, n_inner, weights, False, store_trajectory=True,
@@ -152,7 +152,7 @@ def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
             zero_gradient = jax.tree.map(jnp.zeros_like, ode._gradient_state(alp))
             adjoint, loss, path_gradient, field_gradient = ode._adjoint_trajectory(
                 (jnp.zeros_like(y0), zero, zero_gradient, zero_gradient),
-                y0, trajectory, ts, weights, alp, n_inner, path)
+                y0, trajectory, ts, weights, alp, n_inner, path, adjoint_rtol=adjoint_rtol)
             initial_gradient = ode._gradient_state(ode.da_x_0_T(alp, adjoint))
             gradient = jax.tree.map(lambda path, field, initial: path + field + initial,
                                     path_gradient, field_gradient, initial_gradient)
@@ -162,7 +162,7 @@ def _compiled_full_history_adjoint(ode, ts, n_inner, l2reg):
         return result, status
 
     def evaluate(alp, RR, ZR, ZZ):
-        result, status = checked_evaluate(alp, RR, ZR, ZZ)
+        result, status = checked_evaluate(alp, RR, ZR, ZZ, ode.F_ymu_tol)
         status.raise_if_failed()
         return result
 

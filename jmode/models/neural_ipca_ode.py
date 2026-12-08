@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import cast, Type
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
-from jax import jit, jvp, random, vjp, Array
+from jax import custom_jvp, jit, jvp, random, vjp, Array
 from jax.typing import DTypeLike
 
 from jax.numpy import zeros
@@ -18,8 +18,40 @@ from jmode.core.flax_parametrized_ode import (
 type Numeric = float | Array
 
 
-def dsvd(mat: Array, dmat: Array) -> tuple[Array, Array]:
-    return jvp(lambda mat: jla.svd(mat), (mat,), (dmat,))
+@custom_jvp
+def _transport_factors(block: Array) -> tuple[Array, Array]:
+    """Return the polar factor R and (I + H)^-1 for the square block R H.
+
+    The SVD supplies the forward value at a singular block. The polar JVP
+    applies on the chart where the block is invertible.
+    """
+    left, singular_values, right_t = jla.svd(block)
+    inverse_diagonal = 1 / (1 + singular_values)
+    return left @ right_t, (right_t.T * inverse_diagonal) @ right_t
+
+
+@_transport_factors.defjvp
+def _transport_factors_jvp(primals, tangents):
+    (block,), (dblock,) = primals, tangents
+    left, singular_values, right_t = jla.svd(block)
+    right = right_t.T
+    inverse_diagonal = 1 / (1 + singular_values)
+    rotation = left @ right_t
+    inverse_shift = (right * inverse_diagonal) @ right_t
+
+    # In the right singular basis, the polar equation gives
+    # Omega H + H Omega = R.T dblock - dblock.T R, where Omega = R.T dR.
+    projected = left.T @ dblock @ right
+    omega = (projected - projected.T) / (singular_values[:, None] + singular_values[None, :])
+    stretch_tangent = projected - omega * singular_values[None, :]
+    inverse_tangent = right @ (
+        -inverse_diagonal[:, None] * stretch_tangent * inverse_diagonal[None, :]
+    ) @ right_t
+    return (rotation, inverse_shift), (left @ omega @ right_t, inverse_tangent)
+
+
+def _grassmann_field(frame: Array, velocity: Array, x: Array) -> Array:
+    return velocity @ (frame.T @ x) - frame @ (velocity.T @ x)
 
 
 class aMLPManifoldParameters(nnx.Module):
@@ -53,74 +85,38 @@ class aMLPManifoldParameters(nnx.Module):
         # self.a_eta_0 = nnx.Param(jnp.zeros(n1-1-p, p))
         self.a_eta_0 = nnx.Param(a_eta_0)
 
-    @jit(static_argnums=(0,))
     def ambient_x_0(self) -> nnx.Param[Array]:
-        # return x_0_base + self.a_x_0
-        # map R^{n1-p, p} to a tangent vector.
-        # then retract this tangent vector.
-        # return x_0_base + self.man.tangent_map(x_0_base, self.a_x_0)
-        n1, p = self.man.shape
         return self.a_x_0
 
-    @jit(static_argnums=(0,))
+    def _initial_frame_and_transport(self) -> tuple[Array, Array]:
+        frame = self.man.approx_nearest(self.ambient_x_0())[:-1, :]
+        p = frame.shape[1]
+        v = jnp.zeros(frame.shape).at[p:, :].set(self.a_eta_0)
+        rotation, inverse_shift = _transport_factors(frame[:p, :])
+        reference_rotation = jnp.zeros(frame.shape).at[:p, :].set(rotation)
+        eta = v - (reference_rotation + frame) @ (inverse_shift @ (frame.T @ v))
+        return frame, eta
+
+    @jit
     def ambient_vector_field(self, x: Array) -> Array:
-        """ There are two parts. The stiefel/grassmann block is
-        parallel transport of a tangent vector from Inp to x_0
-        """
-        n1, p = x.shape
-        x_0 = self.man.approx_nearest(self.ambient_x_0())[:-1, :]
-        v = jnp.zeros((n1-1, p)).at[p:, :].set(self.a_eta_0)
-        # eta_0 = eta_0 - x_0@(x_0.T@eta_0)
-        u, s, w = jla.svd(x_0[:p, :])
-        eta_0 = (- jnp.zeros((n1-1, p)).at[:p, :].set(u)
-                 - x_0@w.T)@jnp.diag(1/(1+s))@w@(x_0.T@v) + v
+        """Evaluate the Grassmann motion and the neural fiber field."""
+        frame, eta = self._initial_frame_and_transport()
+        return jnp.vstack([_grassmann_field(frame, eta, x[:-1, :]), self.model(x)])
 
-        return jnp.vstack([
-            eta_0@(x_0.T@x[:-1, :]) - x_0@(eta_0.T@x[:-1, :]),
-            self.model(x)])
-
-    @jit(static_argnums=(0,))
+    @jit
     def dxa_ambient_vector_field(self, x: Array, dx: Array,
                                  dalp: aMLPManifoldParameters) \
             -> tuple[Array, Array, Array]:
-        n1, p = x.shape
-        x_0, dx_0 = \
-            jvp(lambda
-                alp: self.man.approx_nearest(alp.ambient_x_0())[:-1, :],
-                (self,), (dalp,))
-
-        v = jnp.zeros((n1-1, p)).at[p:, :].set(self.a_eta_0)
-        dv = jnp.zeros((n1-1, p)).at[p:, :].set(dalp.a_eta_0)
-
-        ret0 = dsvd(x_0[:p, :], dx_0[:p, :])
-        u, s, w = ret0[0]
-        du, ds, dw = ret0[1]
-
-        eta_0 = (- jnp.zeros((n1-1, p)).at[:p, :].set(u)
-                 - x_0@w.T)@jnp.diag(1/(1+s))@w@(x_0.T@v) + v
-        deta_0 = (- jnp.zeros((n1-1, p)).at[:p, :].set(du)
-                  - dx_0@w.T - x_0@dw.T)@jnp.diag(1/(1+s))@w@(x_0.T@v) \
-            + (- jnp.zeros((n1-1, p)).at[:p, :].set(u)
-               - x_0@w.T)@(jnp.diag(-ds/(1+s)**2)@w@(x_0.T@v)
-                           + jnp.diag(1/(1+s))@dw@(x_0.T@v)
-                           + jnp.diag(1/(1+s))@w@(dx_0.T@v + x_0.T@dv)
-                           ) \
-            + dv
-
-        moret = jvp(lambda x: self.model(x), (x,), (dx,))
-
-        return jnp.vstack([
-            eta_0@(x_0.T@x[:-1, :]) - x_0@(eta_0.T@x[:-1, :]),
-            moret[0]]), \
-            jnp.vstack([
-                eta_0@(x_0.T@dx[:-1, :]) - x_0@(eta_0.T@dx[:-1, :]),
-                moret[1]
-            ]), \
-            jnp.vstack([
-                deta_0@(x_0.T@x[:-1, :]) + eta_0@(dx_0.T@x[:-1, :])
-                - dx_0@(eta_0.T@x[:-1, :]) - x_0@(deta_0.T@x[:-1, :]),
-                jvp(
-                    lambda alp: alp.model(x), (self,), (dalp,))[1]])
+        (frame, eta), (dframe, deta) = jvp(
+            lambda alp: alp._initial_frame_and_transport(), (self,), (dalp,))
+        grassmann, grassmann_dalp = jvp(
+            lambda q, velocity: _grassmann_field(q, velocity, x[:-1, :]),
+            (frame, eta), (dframe, deta))
+        fiber, fiber_dx = jvp(self.model, (x,), (dx,))
+        _, fiber_dalp = jvp(lambda alp: alp.model(x), (self,), (dalp,))
+        return (jnp.vstack([grassmann, fiber]),
+                jnp.vstack([_grassmann_field(frame, eta, dx[:-1, :]), fiber_dx]),
+                jnp.vstack([grassmann_dalp, fiber_dalp]))
 
 
 class aMLP(nnx.Module):

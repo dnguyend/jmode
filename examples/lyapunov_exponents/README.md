@@ -10,12 +10,14 @@ These examples compute Lyapunov exponents by integrating an orthonormal frame on
 | `run_ring_oscillator_section7_slsqp_restart.py` | Runs SLSQP with optional restarts and records the iterates, exponents, and convergence history. |
 | `run_ring_oscillator_section7_adam.py` | Runs projected Adam, resumes saved runs, and redraws convergence plots from saved histories. |
 
+The ring-oscillator notebook defaults to JAX's CPU backend. Restart the kernel before applying a new backend setting. The paper's Section 7 timing cases ran on CPU with JAX 0.10.2. Set `JAX_PLATFORMS=cpu` when running the paper scripts from the terminal.
+
 From the repository root, run the rotating diagonal example or inspect the optimizer options with these commands.
 
 ```bash
-PYTHONPATH=. python examples/lyapunov_exponents/test_stiefel_lyapunov_dj.py
-PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_slsqp_restart.py --help
-PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_adam.py --help
+JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/test_stiefel_lyapunov_dj.py
+JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_slsqp_restart.py --help
+JAX_PLATFORMS=cpu PYTHONPATH=. python examples/lyapunov_exponents/run_ring_oscillator_section7_adam.py --help
 ```
 
 The Section 7 runs use `tests/benettin_qr.py` for the QR comparison. Full-horizon ring runs use (T=4000) and (h=0.01). For a new optimization, choose an output directory with `--output`.

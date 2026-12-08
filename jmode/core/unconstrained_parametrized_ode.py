@@ -27,7 +27,9 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
         return y - y0 - h * self.ambient_integrator.K(t, h, y0, y, alp), mu
 
     def _solve_step_adjoint(self, t0: Numeric, t1: Numeric, y0: Array, y: Array,
-                            mu: Array, alp, rhs: Array, n_inner: int | Array) -> Array:
+                            mu: Array, alp, rhs: Array, n_inner: int | Array,
+                            adjoint_rtol: Numeric) -> Array:
+        # The unconstrained solver uses a fixed iteration count.
         return self.solve_F_ymu_adj(t0, t1 - t0, y0, y, alp, rhs, n_inner)
 
     def _project_adjoint(self, y: Array, covector: Array) -> Array:
@@ -67,14 +69,15 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
             fg_final_pay_off: PayoffWithGradient[Params],
             ts: Array | Sequence[Numeric] | None = None, n_inner: int | Array | None = None,
             quadrature: str = "right", *, params: Sequence[Numeric] | None = None,
-        store_trajectory: bool = False, path_reduce: PathReducer | None = None,
-        forward_tolerances: ForwardTolerances | None = None,
+            store_trajectory: bool = False, path_reduce: PathReducer | None = None,
+            forward_tolerances: ForwardTolerances | None = None,
+            adjoint_rtol: Numeric | None = None,
     ) -> AdjointResult[Params]:
         ts, n_inner = self._time_grid(ts, n_inner, params)
         return super().adjoint_gradient(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
             store_trajectory=store_trajectory, path_reduce=path_reduce,
-            forward_tolerances=forward_tolerances)
+            forward_tolerances=forward_tolerances, adjoint_rtol=adjoint_rtol)
 
     def retractive_euler(self,
                          alp: Array,

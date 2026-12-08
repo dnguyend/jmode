@@ -1,9 +1,9 @@
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
-from jax import Array, jit
+from jax import Array, jit, jvp, vjp
 
 
 from ..utils.random import RandomKey
+from ..utils.utils import jpolar
 from .global_manifold import GlobalManifold
 
 
@@ -36,8 +36,16 @@ class Stiefel(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def approx_nearest(self, q: Array) -> Array:
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
-        ei, ev = jla.eigh(q.T@q)
-        return ((q@ev)*(ei**(-.5))[None, :])@ev.T
+        """Return the polar retraction of a full-column-rank matrix."""
+        return jpolar(q)
+
+    @jit(static_argnums=(0,))
+    def d_approx_nearest(self, q: Array, dq: Array) -> tuple[Array, Array]:
+        """Return the retracted point and its directional derivative."""
+        return jvp(self.approx_nearest, (q,), (dq,))
+
+    @jit(static_argnums=(0,))
+    def d_approx_nearest_T(self, q: Array, pp: Array) -> Array:
+        """Pull a cotangent back through the polar retraction."""
+        point, pullback = vjp(self.approx_nearest, q)
+        return pullback(pp.astype(point.dtype))[0]

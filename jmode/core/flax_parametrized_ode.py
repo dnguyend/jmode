@@ -40,7 +40,7 @@ class NeuralParametrizedODE(ParametrizedODE):
 
     @property
     def tol(self) -> Numeric:
-        """Legacy alias for the transpose solve tolerance."""
+        """Legacy alias for the relative transpose solve tolerance."""
         return self.F_ymu_tol
 
     @tol.setter

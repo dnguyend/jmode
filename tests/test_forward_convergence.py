@@ -32,6 +32,11 @@ class LinearLineODE(ParametrizedODE):
         return self.static_pars[0] * state
 
 
+class ScaledLinearLineODE(LinearLineODE):
+    def x_0(self, alp):
+        return super().x_0(alp[0])
+
+
 class NeuralParameters(nnx.Module):
     def __init__(self, initial):
         self.initial = nnx.Param(initial)
@@ -48,6 +53,12 @@ class NeuralLineODE(NeuralParametrizedODE):
 
 def terminal(t, state, alp):
     return state[0], jnp.array([1, 0], dtype=state.dtype), jax.tree.map(jnp.zeros_like, alp)
+
+
+def scaled_terminal(t, state, alp):
+    scale = alp[1]
+    zero = jnp.zeros_like(scale)
+    return scale * state[0], jnp.stack((scale, zero)), jnp.stack((zero, state[0]))
 
 
 class ForwardConvergenceTests(unittest.TestCase):
@@ -156,6 +167,71 @@ class ForwardConvergenceTests(unittest.TestCase):
         self.assertFalse(bool(status.ok))
         check(y, ForwardTolerances(0., 1.)).raise_if_failed()
         self.assertFalse(bool(check(y.at[0].set(jnp.inf), ForwardTolerances(0., 1.)).finite))
+
+
+class AdjointTransposeTests(unittest.TestCase):
+    def test_gradient_is_accurate_across_payoff_scales(self):
+        with jax.enable_x64():
+            ode = ScaledLinearLineODE(Line(), ImplicitMidPoint, [1.])
+            ts = jnp.array([0., 1.])
+
+            def objective(alp):
+                return ode.integrate(alp, None, scaled_terminal, ts, 64)[-1]
+
+            for scale in (1e-200, 1e-9, 1., 1e200):
+                alp = jnp.array([0., scale])
+                _, jvp = jax.jvp(objective, (alp,), (jnp.array([1., 0.]),))
+                np.testing.assert_allclose(jvp, 3 * scale, rtol=1e-14, atol=0)
+                for stored in (False, True):
+                    with self.subTest(scale=scale, stored=stored):
+                        grad = ode.adjoint_gradient(alp, None, scaled_terminal, ts, 64,
+                                                    store_trajectory=stored)[-1]
+                        np.testing.assert_allclose(grad[0], jvp, rtol=1e-8, atol=0)
+
+    def test_tolerance_can_change_after_compilation(self):
+        with jax.enable_x64():
+            ode = ScaledLinearLineODE(Line(), ImplicitMidPoint, [1.])
+            ts = jnp.array([0., 1.])
+            alp = jnp.array([0., 1e-9])
+            loose_rtol, tight_rtol = .1, 1e-13
+
+            @jax.jit
+            def compiled(rtol):
+                result, _ = ode.adjoint_gradient_with_status(
+                    alp, None, scaled_terminal, ts, 64, adjoint_rtol=rtol)
+                return result[-1][0]
+
+            for stored in (False, True):
+                with self.subTest(stored=stored):
+                    ode.F_ymu_tol = loose_rtol
+                    loose = ode.adjoint_gradient(alp, None, scaled_terminal, ts, 64,
+                                                 store_trajectory=stored)[-1][0]
+                    ode.F_ymu_tol = tight_rtol
+                    tight = ode.adjoint_gradient(alp, None, scaled_terminal, ts, 64,
+                                                 store_trajectory=stored)[-1][0]
+                    self.assertGreater(abs(loose - 3e-9), 1e-11)
+                    np.testing.assert_allclose(tight, 3e-9, rtol=1e-12, atol=0)
+                    np.testing.assert_allclose(compiled(loose_rtol), loose, rtol=1e-14, atol=0)
+                    np.testing.assert_allclose(compiled(tight_rtol), tight, rtol=1e-14, atol=0)
+
+    def test_direct_transpose_solve_with_multiplier_rhs(self):
+        with jax.enable_x64():
+            ode = LinearLineODE(Line(), ImplicitMidPoint, [1.])
+            alp = jnp.array(0.)
+            y = ode.x_0(alp)
+            mu = ode.initialize_mu()
+            ry, rmu = jnp.array([1e-9, 2e-9]), jnp.array([3e-9])
+            jacobian = np.array([[.5, 0., 0.], [0., .5, -1.], [0., 1., 0.]])
+            expected = np.linalg.solve(jacobian.T, jnp.concatenate((ry, rmu)))
+
+            def solve():
+                return jnp.concatenate(ode.solve_F_ymu_adj(1., 1., y, y, mu, alp, ry, rmu, 64))
+
+            ode.F_ymu_tol = .1
+            loose = solve()
+            ode.F_ymu_tol = 1e-13
+            np.testing.assert_allclose(solve(), expected, rtol=1e-12, atol=0)
+            self.assertGreater(abs(loose[0] - expected[0]), 1e-11)
 
 
 if __name__ == "__main__":
