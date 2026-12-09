@@ -1,0 +1,5 @@
+-r requirements-examples.txt
+jupyterlab
+
+# Used by the Geodesic experiment notebook.
+jaxopt==0.8.5

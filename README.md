@@ -5,6 +5,11 @@ discrete adjoint gradients. This repository accompanies *Sensitivity Analysis
 of Ordinary Differential Equations on Embedded Manifolds* by Du Nguyen and
 Panos Parpas.
 
+![A 20-node circular linkage lands at a target as its RMS speed and distance to the target decrease.](examples/constrained_dynamics/linkage_landing_demo.gif)
+
+The [Constrained Dynamics notebook](examples/constrained_dynamics/ConstrainedDynamics.ipynb)
+fits the controls and replays the landing.
+
 ## Install
 
 From the repository root, create a Conda environment and install the
@@ -20,6 +25,12 @@ The paper runner loads JMODE from the checkout. For custom scripts, add the
 repository root to `PYTHONPATH`.
 
 ## Reproduce the paper
+
+Install the dependencies for the command-line examples in the same environment.
+
+```bash
+python -m pip install -r requirements-examples.txt
+```
 
 Start with a smoke test. It exercises every workflow on smaller cases or
 with fewer iterations and writes to `output/paper_smoke/`.
@@ -69,11 +80,14 @@ notebooks, install JupyterLab in the same environment and launch it from the
 repository root.
 
 ```bash
-python -m pip install jupyterlab
+python -m pip install -r requirements-notebooks.txt
 JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m jupyterlab
 ```
 
 ## Run the regression tests
+
+The regression suite uses `unittest` and runs with the library requirements
+from `requirements.txt`.
 
 ```bash
 JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m unittest discover -s tests
