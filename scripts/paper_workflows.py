@@ -69,6 +69,7 @@ def ring_fit(out, smoke, label):
     case = next(case for case in read_json(SECTION7_CASES) if case["label"] == label)
     if smoke:
         case.update(T=0.2, iteration_limit=1, run_limit=1)
+    write_json(out / "preset.json", case)
     result = optimize(out, case["iteration_limit"], None, run_limit=case["run_limit"], preset=case)
     if "verified_best_cost" not in result:
         raise RuntimeError(f"Section 7 case {label} has no verified fit")
@@ -84,11 +85,13 @@ def ring_timing(out, smoke, m):
 
     case = next(case for case in read_json(SECTION7_CASES)
                 if case["m"] == m and len(set(case["initial_d"])) == 1)
+    budget = {5: 0.2, 15: 3.0}[m]
+    equal_damping = [budget / m] * m
     ode, x0, path, terminal = section7.create_problem(
         m=m, initial_z=case["initial_z"], initial_frame=case["initial_frame"])
     grid = section7.time_grid(0.2 if smoke else case["T"], case["h"])
     reduce_path = section7.make_rate_reducer(grid, case["weights"])
-    damping = jnp.asarray(case["initial_d"])
+    damping = jnp.asarray(equal_damping)
     options = dict(path_reduce=reduce_path)
     integration_args = (path, terminal, grid, case["n_inner"], case["quadrature"])
 
@@ -119,9 +122,9 @@ def ring_timing(out, smoke, m):
     np.testing.assert_allclose(checkpoint_gradient, gradient, rtol=1e-9, atol=1e-12)
     relative_error = np.linalg.norm(jvp - gradient) / max(np.linalg.norm(gradient), 1e-300)
     write_json(out / "timing.json", dict(
-        m=m, D=case["budget"], p=case["p"], T=float(grid[-1]), h=case["h"],
+        m=m, D=budget, p=case["p"], T=float(grid[-1]), h=case["h"],
         n_steps=len(grid) - 1, checkpoint_count=len(checkpoint_grid(len(grid) - 1, 1)),
-        damping=case["initial_d"], cost=float(value), forward_integration=forward_time,
+        damping=equal_damping, cost=float(value), forward_integration=forward_time,
         batched_forward_jvps=jvp_time, full_storage_adjoint=stored_time,
         checkpoint_adjoint=checkpoint_time, relative_gradient_error=float(relative_error),
         jvp_gradient=np.asarray(jvp).tolist(), full_storage_gradient=gradient.tolist(),
@@ -165,8 +168,11 @@ def ring_tables(out, run_root, smoke):
         coefficient, exponent = value.split("e")
         return r"$%s\times 10^{%d}$" % (coefficient, int(exponent))
 
-    def rates(p):
-        return "$(" + ",".join(f"{1000 * r:.3g}" for r in p["rates"]) + ")$"
+    def rates(point, *, descending):
+        values = point["rates"]
+        if descending:
+            values = sorted(values, reverse=True)
+        return "$(" + ",".join(f"{1000 * r:.3g}" for r in values) + ")$"
 
     rows, summaries, notes = [], [], []
     for label in "abc":
@@ -176,9 +182,11 @@ def ring_tables(out, run_root, smoke):
         reduction = 100 * (1 - fitted["cost"] / initial["cost"]) if initial["cost"] else None
         summaries.append(dict(m=run["m"], D=run["budget"], initial=initial, fitted=fitted,
                               decrease_percent=reduction, iterations=run["total_iterations"], status=run["status"]))
+        descending = label == "a"
         rows.append([f"$({run['m']},{run['budget']})$", number(1e3 * initial["cost"]),
-                     number(initial["projected_gradient_norm"]), rates(initial), number(1e3 * fitted["cost"]),
-                     number(fitted["projected_gradient_norm"]), rates(fitted), number(reduction)])
+                     number(initial["projected_gradient_norm"]), rates(initial, descending=descending),
+                     number(1e3 * fitted["cost"]), number(fitted["projected_gradient_norm"]),
+                     rates(fitted, descending=descending), number(reduction)])
         initial_d, final_d = (", ".join(f"{v:.6g}" for v in data["d"]) for data in (initial, fitted))
         notes.append(f"({label}) Initial ({initial_d}). Fitted ({final_d}). "
                      f"{run['total_iterations']} SLSQP iterations.")
@@ -199,7 +207,9 @@ def ring_tables(out, run_root, smoke):
                 ["$(m,D)$", "$10^3 C_0$", "$G_0$", "$10^3$ initial LEs", "$10^3 C_*$",
                  "$G_*$", "$10^3$ fitted LEs", r"Decrease (\%)"], rows,
                 notes=[r"The weights are $(0.85,0.05,0.05,0.05)$. "
-                       r"$G$ is the norm of the gradient projected onto the budget hyperplane.", *notes])
+                       r"$G$ is the norm of the gradient projected onto the budget hyperplane.",
+                       "Case (a) lists the exponents in descending order. "
+                       "The objective applies the weights in Stiefel frame column order.", *notes])
     write_json(out / "selected_fit_summary.json", {"cases": summaries})
     timings = [read_json(run_root / f"ring_timing_{m}" / "timing.json") for m in (5, 15)]
     write_json(out / "adjoint_storage_timing.json", {"cases": timings, "includes_compilation": False})
@@ -247,6 +257,19 @@ def ipca_first_period(out, run_root, smoke):
     book.run("426501fa", "4dc29bc2", "9938780d", "a8f96fa5", "first-period-detail-plot")
 
 
+def write_r2_summary_tex(path, summary):
+    """Write a LaTeX sentence summarizing the final scores across windows."""
+    mean_in, mean_out = summary["mean"]
+    std_in, std_out = summary["std"]
+    path.write_text(
+        r"Across the training windows, the in-sample and out-of-sample $R^2$ values "
+        rf"average {100 * mean_in:.2f}\% and {100 * mean_out:.2f}\%, with standard "
+        rf"deviations of {100 * std_in:.2f}\% and {100 * std_out:.2f}\%, respectively."
+        "\n",
+        encoding="utf-8",
+    )
+
+
 def ipca_windows(out, run_root, smoke):
     import matplotlib.pyplot as plt
     import numpy as np
@@ -290,7 +313,9 @@ def ipca_windows(out, run_root, smoke):
     stats = {key: np.stack([row[key] for row in results]) for key in results[0]}
     scores = stats["r2_history"][:, -1]
     np.savez(out / "training_scores.npz", **stats, r2_in_sample=scores[:, 0], r2_out_of_sample=scores[:, 1])
-    write_json(out / "r2_summary.json", dict(mean=scores.mean(axis=0).tolist(), std=scores.std(axis=0).tolist()))
+    summary = dict(mean=scores.mean(axis=0).tolist(), std=scores.std(axis=0).tolist())
+    write_json(out / "r2_summary.json", summary)
+    write_r2_summary_tex(out / "r2_summary.tex", summary)
     fig, ax = plt.subplots(figsize=(6, 3.8), layout="constrained")
     ax.plot(stats["fit_months"], scores[:, 0], marker=".", label="In-sample")
     ax.plot(stats["fit_months"], scores[:, 1], marker=".", label="Out-of-sample")
