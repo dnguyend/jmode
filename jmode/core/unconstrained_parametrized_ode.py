@@ -13,9 +13,14 @@ from .parametrized_ode import (
 
 
 class UnconstrainedParametrizedODE(ParametrizedODE):
-    """Euclidean steps and adjoints with the shared time-grid integration loop."""
+    """Euclidean steps and adjoints with the shared time-grid integration loop.
+
+    Pass ``man=None`` when the subclass needs no manifold object. Subclasses
+    supply the initial state and vector field as in :class:`ParametrizedODE`.
+    """
 
     def initialize_mu(self) -> Array:
+        """Return the empty multiplier array used by the shared integration loop."""
         return jnp.empty((0,))
 
     def _advance(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
@@ -58,6 +63,12 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
         store_trajectory: bool = False, path_reduce: PathReducer | None = None,
         forward_tolerances: ForwardTolerances | None = None,
     ) -> IntegrationResult | tuple[IntegrationResult, Trajectory]:
+        """Integrate on an explicit grid or build a uniform grid from ``params``.
+
+        Supply ``ts`` and ``n_inner`` together or provide the tuple
+        ``(t0, t_final, n_div, n_inner)``. Payoff callbacks and returned
+        values follow :meth:`ParametrizedODE.integrate`.
+        """
         ts, n_inner = self._time_grid(ts, n_inner, params)
         return super().integrate(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
@@ -73,6 +84,11 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
             forward_tolerances: ForwardTolerances | None = None,
             adjoint_rtol: Numeric | None = None,
     ) -> AdjointResult[Params]:
+        """Differentiate the discrete objective on an explicit or legacy grid.
+
+        Use the same grid inputs as :meth:`integrate`. Payoff callbacks and
+        the returned gradient follow :meth:`ParametrizedODE.adjoint_gradient`.
+        """
         ts, n_inner = self._time_grid(ts, n_inner, params)
         return super().adjoint_gradient(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner, quadrature,
@@ -85,7 +101,18 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
                          path_pay_off: Callable[[Numeric, Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]] | None,
                          final_pay_off: Callable[[Array, Array, Array, Array], tuple[Numeric, Numeric, Numeric]],
                          params: list) -> tuple[Numeric, Numeric, Array, Numeric, Numeric, Numeric, Numeric, Numeric]:
-        """Advance with Euler and evaluate the path payoff at right endpoints."""
+        """Evaluate a legacy forward Euler objective and one directional derivative.
+
+        ``params=(t_final, n_div)`` defines a uniform grid starting at zero.
+        Both callbacks return the value, the state directional derivative,
+        and the parameter directional derivative. The path callback takes
+        ``(t, x, alp, dx, dalp)`` at each right endpoint. The terminal
+        callback takes ``(x, alp, dx, dalp)``.
+
+        Return the path integral, terminal value, terminal state, total
+        objective, terminal state and parameter derivative contributions,
+        path derivative, and total derivative, in that order.
+        """
         t_final, n_div = params
 
         path_sum = jnp.array(0.)
@@ -116,6 +143,11 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
     @jit(static_argnums=(0,))
     def forward_step(self, t: Numeric, h: Numeric, y0: Array,
                      y: Array, alp: Array, n_iters: int) -> Array:
+        """Iterate for the endpoint at ``t+h`` from the initial guess ``y``.
+
+        ``y0`` is the known state at ``t``. Use ``forward_step_with_status``
+        to check convergence of a grid step.
+        """
         abi = self.ambient_integrator
 
         def body_fn(_: Any, y: Array) -> Array:
@@ -129,6 +161,11 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
     def backward_step(
             self, tf: Numeric, h: Numeric, y0: Array, y: Array,
             alp: Array, n_iters: int) -> Array:
+        """Iterate for the state at ``tf-h`` given the endpoint ``y`` at ``tf``.
+
+        ``y0`` is the initial guess. Return the candidate after ``n_iters``
+        fixed-point updates.
+        """
         abi = self.ambient_integrator
 
         def body_fn(_: Any, y0: Array) -> Array:
@@ -142,7 +179,11 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
     def solve_F_ymu_adj(
             self, t: Numeric, h: Numeric, y0: Array, y: Array, alp: Array, ry: Array,
             n_inner: int | Array, *, adjoint_rtol: Numeric | None = None) -> Array:
-        """Solve the unconstrained transpose system at a converged endpoint."""
+        """Solve the unconstrained transpose system for state cotangent ``ry``.
+
+        ``t`` is the step's start time and ``h`` its width. The result has
+        the shape of ``ry``. Convergence handling follows the base solver.
+        """
         if adjoint_rtol is None:
             adjoint_rtol = _default_transpose_rtol(self.F_ymu_tol, ry)
         result, status = self._solve_unconstrained_transpose(t, h, y0, y, alp, ry, n_inner, adjoint_rtol)
@@ -167,9 +208,7 @@ class UnconstrainedParametrizedODE(ParametrizedODE):
               y0: Array, y: Array,
               alp: Array,
               dy: Array) -> tuple[Array, Array]:
-        """ directional derivative of ymu in direction dymu. F_ymu in the paper
-        True value y of forward_step is given
-        """
+        """Return the step residual and its JVP in endpoint direction ``dy``."""
         abi = self.ambient_integrator
 
         # vf, dvfx, dvfa = self.dxa_vector_field(t+h/2, y, alp, dy, dalp)

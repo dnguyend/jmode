@@ -5,7 +5,6 @@ from typing import NamedTuple, Callable
 
 import jax
 import jax.numpy as jnp
-import jax.numpy.linalg as jla
 from jax import Array
 
 
@@ -22,7 +21,7 @@ class ParametrizedFactorODEDemo(ParametrizedODE):
                  ambient_integrator_class: Type,
                  static_pars):
         n, p = man.shape
-        super().__init__(man, static_pars)
+        super().__init__(man, ambient_integrator_class, static_pars)
         self.btpars = jnp.array([static_pars[0], static_pars[1]])
         self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
@@ -89,12 +88,8 @@ class ParametrizedFactorODEDemo(ParametrizedODE):
     def da_x_0_T(self, alp, b):
         n, p = self.man.shape
         _, _, a_x = self._split_alpha(alp)
-
-        q = self.x_0_base + a_x
-        ei, ev = jla.eigh(q.T@q)
-        c = ((1/ei)[:, None]*((ev.T@(b.T@q + q.T@b)@ev)*(1/ei)[None, :]))/((1/ei**.5)[:, None] + (1/ei**.5)[None, :])
-        
-        return jnp.zeros_like(alp).at[4*n*p-2:].set((((b@ev)*(ei**(-.5))[None, :])@ev.T - ((q@ev)@c)@ev.T).reshape(-1))
+        gradient = self.man.d_approx_nearest_T(self.x_0_base + a_x, b)
+        return jnp.zeros_like(alp).at[4*n*p-2:].set(gradient.reshape(-1))
     
     def dxa_vector_field(self, t, x, alp, dx, dalp):
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)

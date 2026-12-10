@@ -11,7 +11,11 @@ from .parametrized_ode import Numeric, ParametrizedODE, checkpoint_grid as check
 
 
 class NeuralManifoldParameters(nnx.Module):
-    """ Template class
+    """Parameters for a Flax NNX vector field and initial-state displacement.
+
+    ``model`` maps a state to an ambient vector field. ``mnf`` supplies
+    the state shape ``(n, p)``, used to initialize the trainable displacement
+    ``a_x_0`` to zero.
     """
     def __init__(self, model: nnx.Module, mnf: GlobalManifold) -> None:
         self.model = model  # Holds network parameters (v1)
@@ -20,15 +24,24 @@ class NeuralManifoldParameters(nnx.Module):
         self.a_x_0 = nnx.Param(zeros((n, p)))
 
     def ambient_x_0(self, x_0_base: Array) -> Array:
+        """Add the trainable displacement to the supplied base state."""
         return x_0_base + self.a_x_0
 
     def ambient_vector_field(self, x: Array) -> Array:
+        """Evaluate the model on ``x`` in ambient coordinates."""
         return self.model(x)
 
 
 class NeuralParametrizedODE(ParametrizedODE):
-    """Manifold solver with an NNX initial point and vector field."""
+    """Manifold solver with an NNX initial point and vector field.
 
+    The first entry of ``static_pars`` is the base initial state. Supply an
+    NNX parameter module implementing ``ambient_x_0`` and
+    ``ambient_vector_field``. Parameter gradients are returned as modules
+    with the parameter graph and accumulated numerical state.
+    """
+
+    #: Absolute norm of the state update used to stop the forward iteration.
     forward_update_tol = 1e-12
 
     def __init__(self, man: GlobalManifold,
@@ -55,12 +68,12 @@ class NeuralParametrizedODE(ParametrizedODE):
 
     @jit(static_argnums=(0,))
     def x_0(self, alp: NeuralManifoldParameters) -> Array:
-        """ initial point
-        """
+        """Map the module's ambient initial state to the manifold."""
         return self.man.approx_nearest(alp.ambient_x_0(self.x_0_base))
 
     @jit(static_argnums=(0,))
     def vector_field(self, t: Numeric, x: Array, alp: NeuralManifoldParameters) -> Array:
+        """Evaluate the module's field and apply the manifold's affine projector."""
         return self.man.aff_proj(x, alp.ambient_vector_field(x))
 
     def _advance(

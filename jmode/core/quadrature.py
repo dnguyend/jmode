@@ -1,8 +1,10 @@
+"""Node weights for path integrals on uniform time grids."""
+
 import jax
 import jax.numpy as jnp
 from functools import partial
 
-# Canonical method names accepted by ``integration_weights``.
+#: Canonical method names accepted by :func:`integration_weights`.
 INTEGRATION_WEIGHT_METHODS = (
     "right",
     "trapezoid",
@@ -16,7 +18,20 @@ INTEGRATION_WEIGHT_METHODS = (
 def integration_weights(
         N: int, t0: float | jax.Array, tf: float | jax.Array, method: str = "trapezoid",
 ) -> jax.Array:
-    """Return N+1 quadrature weights for a uniform grid."""
+    """Return ``N+1`` quadrature weights on a uniform grid from ``t0`` to ``tf``.
+
+    ``N`` counts intervals and must be positive. Multiply each sampled
+    integrand value by its node's weight and sum over nodes. Names are
+    case-insensitive with hyphens and underscores ignored.
+
+    ``right`` (``riemann``) uses right endpoints, and ``trapezoid`` (``trap``)
+    averages endpoints. ``simpson`` (``simpson13``) uses Simpson's 1/3 rule
+    and a final 3/8 panel when ``N`` is odd. ``simpson38`` (``38``) uses
+    Simpson's 3/8 rule with 1/3 panels to cover remaining intervals. Both
+    Simpson options require at least two intervals. ``newtoncotes`` (``nc6``)
+    uses six-interval closed Newton–Cotes panels with end corrections and
+    requires at least six intervals.
+    """
     h = (tf - t0) / N
     c = jnp.zeros(N + 1)
     method = method.lower().replace("-", "").replace("_", "")

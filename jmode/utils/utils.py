@@ -1,53 +1,55 @@
-"""various utils for the project
-"""
-"""various utils for the project
-"""
+"""JAX helpers for matrix algebra, tensor operations, and random sampling."""
 import jax.numpy as jnp
 import jax.numpy.linalg as jla
 from jax import random, jit, lax, custom_jvp
 
 
 def pos(x):
-    """ max(x, 0), jit friendly
-    """
+    """Return the elementwise positive part of a real scalar or array."""
     return 0.5*(x+jnp.abs(x))
 
 
 def asym(mat):
+    """Return the skew-symmetric part ``(mat - mat.T) / 2`` of a square matrix."""
     return 0.5*(mat - mat.T)
 
 
 def sym2(mat):
+    """Return ``mat + mat.T`` for a square matrix."""
     return mat + mat.T
 
 
 def sym(a):
+    """Return the symmetric part ``(a + a.T) / 2`` of a square matrix."""
     return 0.5*sym2(a)
 
 
 def grand(key, dims):
-    """ generate a random array of shape dim using key
-    """
+    """Draw standard normals of shape ``dims`` and return ``(samples, next_key)``."""
     key, sk = random.split(key)
     return random.normal(sk, dims), key
 
 
 def lyapunov(a, b):
-    """solve aU + Ua = b
-    A, B, U are symmetric
+    """Solve ``a @ u + u @ a = b`` for real symmetric matrices.
+
+    The eigenvalues of ``a`` must have nonzero pairwise sums. In particular,
+    the system has a unique symmetric solution when ``a`` is positive definite.
     """
     yei, yv = jla.eigh(a)
     return yv@((yv.T@b@yv)/(yei[:, None] + yei[None, :]))@yv.T
 
 
 def vcat(x, y):
-    """vertical concatenate
-    """
+    """Concatenate arrays along their first axis with matching trailing shapes."""
     return jnp.concatenate([x, y], axis=0)
 
 
 def sinc(x):
-    """ better sinc than
+    """Return the unnormalized sinc ``sin(x) / x`` of a real scalar.
+
+    A small-argument branch returns the limiting value 1 near zero. Call
+    with a concrete scalar because the branch uses a Python conditional.
     """
     if jnp.abs(x) <= 1e-20:
         return 1
@@ -55,7 +57,9 @@ def sinc(x):
 
 
 def sinc1(x):
-    """sinc1 is dsinc/x
+    """Evaluate ``dsinc(x) / x`` for a concrete real scalar.
+
+    A series near zero gives the limit ``-1/3``.
     """
     if jnp.abs(x) < 1e-6:
         return -1/3 + x*x/2/3/5
@@ -63,7 +67,9 @@ def sinc1(x):
 
 
 def sinc2(x):
-    """ helper  function, derivative of sinc1 = x*sinc2(x)
+    """Evaluate the derivative of ``sinc1`` divided by ``x`` for a real scalar.
+
+    This uses a Python branch and a series with limit ``1/15`` near zero.
     """
     if jnp.abs(x) < 1e-3:
         return 1/15 - x*x/210 + x*x*x*x / 7560
@@ -71,22 +77,22 @@ def sinc2(x):
 
 
 def dsinc(x):
-    """Derivative of sinc
-    """
+    """Evaluate the derivative of the unnormalized sinc for a concrete real scalar."""
     if jnp.abs(x) < 1e-6:
         return -1/3*x + x*x*x/30
     return (x*jnp.cos(x)-jnp.sin(x))/x/x
 
 
 def dsinc1(x):
-    """sinc1 is dsinc/x
-    dsinc1 is its derivative
-    """
+    """Evaluate the derivative ``x * sinc2(x)`` for a concrete real scalar."""
     return x*sinc2(x)
 
 
 def complement_basis_for_vector(xraw):
-    """ complement basis of xraw, a non zero vector. Assume  x[0] !=0
+    """Return an orthonormal basis for the complement of a nonzero real vector.
+
+    For ``xraw`` of length ``n``, the output has shape ``(n, n-1)`` and
+    its columns are orthogonal to ``xraw``.
     """
     x = xraw/jnp.sqrt(jnp.sum(xraw*xraw))
     q = 2.*(x[0] > 0) - 1
@@ -98,14 +104,20 @@ def complement_basis_for_vector(xraw):
 
 
 def esqrtm(x):
-    """ sqrtm by eigenvalue
+    """Return the symmetric square root of a real positive semidefinite matrix.
+
+    The calculation uses the eigenvalues directly and requires them to
+    be nonnegative at working precision.
     """
     ei, ev = jla.eigh(x)
     return ev@(jnp.sqrt(ei)[:, None]*ev.T)
 
 
 def make_complement_basis(x):
-    """ make complement basis of     
+    """Complete a real orthonormal frame to an orthogonal basis.
+
+    ``x`` has shape ``(n, p)`` and must have an invertible first ``p``-row
+    block. The output has shape ``(n, n-p)`` and spans its orthogonal complement.
     """
     n, p = x.shape
     P = esqrtm(x[:p, :].T@x[:p, :])
@@ -116,7 +128,11 @@ def make_complement_basis(x):
 
 
 def generate_symmetric_tensor(key, k, m):
-    """Generating symmetric tensor size k,m
+    """Draw a fully symmetric tensor with ``m`` axes of length ``k``.
+
+    Each group of indices related by permutations shares one standard-normal
+    draw. Return ``(tensor, next_key)``. Both sizes must be positive integers.
+    The Python traversal uses concrete array values and runs in eager mode.
     """
     mat = jnp.full(tuple(m*[k]), jnp.nan)
     current_idx = m*[0]
@@ -169,7 +185,10 @@ def _fill_symmetric(p_raw, k):
 
 
 def tv_mode_product(tensor, x, modes):
-    """ Evaluating tensor subsituting x for the last modes times indices
+    """Contract the final ``modes`` axes of ``tensor`` with the same vector ``x``.
+
+    Each contracted axis must have length ``len(x)``. The remaining tensor
+    axes retain their original order.
     """
     v = tensor
     for _ in range(modes):
@@ -197,7 +216,11 @@ def _old_rand_positive_definite(key, n):
 
 
 def rand_positive_definite(key, n, bounds=None):
-    """ generate a positive definite matrix of size n
+    """Draw an ``n`` by ``n`` symmetric matrix and return ``(matrix, next_key)``.
+
+    By default the matrix is a Gaussian Gram matrix. With positive, ordered
+    ``bounds=(low, high)``, draw the eigenvalues uniformly in that range and
+    use an orthogonal factor from a Gaussian QR decomposition.
     """
     # n2 = (n*(n-1)) // 2
     mat, key = grand(key, (n, n))
@@ -243,7 +266,10 @@ def _inv_so_metric_opt(lu_mat, a):
 
 
 def unvec_skew(v):
-    """ unravel a n(n-1)//2 vector to anti hermitian matrix
+    """Decode a real vector of length ``n*(n-1)//2`` into a skew matrix.
+
+    Entries are in row-major strict upper-triangle order. The decoded upper
+    entries are ``-v / sqrt(2)`` and the lower entries have the opposite sign.
     """
     sqrt2 = jnp.sqrt(2.)
     rows = .5 * (1 + jnp.sqrt(1 + 8 * v.shape[0]))
@@ -255,7 +281,10 @@ def unvec_skew(v):
 
 
 def unvec_anti_hermitian(v):
-    """ unravel a n(n-1)//2 vector to anti hermitian matrix
+    """Decode strict upper-triangle coordinates into a zero-diagonal skew matrix.
+
+    The decoder uses the conjugate transpose and a ``1 / sqrt(2)`` scale.
+    Its storage is real, so use real inputs of length ``n*(n-1)//2``.
     """
     sqrt2 = jnp.sqrt(2)
     rows = .5 * (1 + jnp.sqrt(1 + 8 * len(v)))
@@ -266,17 +295,11 @@ def unvec_anti_hermitian(v):
 
 
 def unvech(v):
-    """ Unvvectorize a symmetric matrix to a real vector
-    Undoing the vech operation.
-    sqrt2*upper triangular part concatenate with diagonal
-    This is compatible with the trace(a@b) metric
+    """Decode a real vector of length ``n*(n+1)//2`` into a symmetric matrix.
 
-    Parameters
-    ----------
-    v  : A vector
-    Returns
-    ----------
-    the symmetric matrix undoing the vech operation
+    Supply the upper triangle in row-major order including the diagonal.
+    Diagonal coordinates are copied and the strict upper coordinates are
+    divided by ``sqrt(2)`` and mirrored. This preserves the Frobenius norm.
     """
     sqrt2 = jnp.sqrt(2)
     # quadratic formula, correct fp error
@@ -295,20 +318,28 @@ def unvech(v):
 
 
 def lie(a, b):
-    """ Lie Bracket
-    """
+    """Return the matrix commutator ``a @ b - b @ a``."""
     return a@b - b@a
 
 
 @custom_jvp
 def jpolar(x):
-    """ jax polar decomposition
+    """Return the orthonormal polar factor of a real full-column-rank matrix.
+
+    The result has the same shape as ``x`` and equals
+    ``x @ inv(sqrt(x.T @ x))``. A custom JVP handles repeated positive
+    singular values.
     """
     return jla.solve(esqrtm(x.T@x), x.T).T
 
 
 @jpolar.defjvp
 def jpolar_jvp(primals, tangents):
+    """Return the polar factor and its directional derivative for one input.
+
+    Pass singleton tuples ``(x,)`` and ``(dx,)``. This is the JVP rule used by
+    ``jpolar``.
+    """
     (q,), (dq,) = primals, tangents
     ei, ev = jla.eigh(q.T@q)
     vsig = jnp.sqrt(ei)
@@ -323,7 +354,10 @@ def jpolar_jvp(primals, tangents):
 
 @jit
 def jdpolar(q, dq):
-    """ Derivative of the polar decomposition
+    """Apply the differential of the orthonormal polar factor at ``q`` to ``dq``.
+
+    The real matrix ``q`` must have full column rank. ``dq`` and the returned
+    tangent have the same shape as ``q``.
     """
     ei, ev = jla.eigh(q.T@q)
     vsig = jnp.sqrt(ei)
@@ -337,56 +371,51 @@ def jdpolar(q, dq):
 
 @jit
 def tdot(a, b):
-    """A is of size n, p, N and b is of size p, q N
-    return tdot(A, B) of size n, q, N
+    """Multiply corresponding slices of ``(n, p, N)`` and ``(p, q, N)`` arrays.
+
+    The result has shape ``(n, q, N)``.
     """
     return jnp.einsum('ijk,jlk->ilk', a, b)
 
 
 @jit
 def tTdot(a, b):
-    """A is of size n, p, N and b is of size p, q N
-    return tdot(A, B) of size n, q, N
+    """Multiply each slice of ``a`` transposed by the matching slice of ``b``.
+
+    Inputs of shape ``(n, p, N)`` and ``(n, q, N)`` yield ``(p, q, N)``.
     """
     return jnp.einsum('ijk,ilk->jlk', a, b)
 
 
 @jit
 def ttrans(a):
+    """Transpose the first two axes of a three-dimensional array."""
     return jnp.einsum('ijk->jik', a)
 
 
 @jit
 def tsym(a):
+    """Return the symmetric part of each square matrix on the last axis."""
     return 0.5*(a + jnp.einsum('ijk->jik', a))
 
 
 @jit
 def tasym(a):
+    """Return the skew-symmetric part of each square matrix on the last axis."""
     return 0.5*(a - jnp.einsum('ijk->jik', a))
 
 
 @jit
 def cyclic_solve(diag_off, rhs):
-    """
-    Solve a symmetric cyclic tridiagonal system.
+    """Solve a symmetric cyclic tridiagonal system for one right-hand side.
 
-    A =
-        [d0   a0   0   ...  c ]
-        [a0   d1   a1  ...  0 ]
-        [0    a1   d2  ...  0 ]
-        [...             ...   ]
-        [c    0    0   ... a[n-2]]
+    ``diag_off`` has shape ``(n, 2)``. Its first column is the diagonal.
+    The second column holds the successive off-diagonal entries, with the
+    cyclic corner coefficient in the last row. ``rhs`` has shape ``(n,)``.
 
-    diag : (n,)
-    off  : (n,)
-        off[:-1] = ordinary off-diagonal
-        off[-1]  = cyclic corner c
-
-    rhs : (n,)
-
-    Returns:
-        x satisfying A @ x = rhs
+    Return the solution of shape ``(n,)`` in the promoted input dtype. The
+    Sherman–Morrison construction requires a nonzero leading diagonal entry
+    and a nonsingular modified tridiagonal system.
     """
     dtype = jnp.result_type(diag_off, rhs)
     diag_off = diag_off.astype(dtype)
@@ -433,8 +462,12 @@ def cyclic_solve(diag_off, rhs):
 
 @jit
 def expmv_antisymmetric_thin(U, s, Vh, t, X):
-    """ this works for a thin matrix,
-    thus U.T@U = I_{n-p} but U.T@U is not.
+    """Apply the exponential of a skew block operator to the columns of ``X``.
+
+    Supply a real thin SVD ``A = U @ diag(s) @ Vh`` for an ``(n-p, p)``
+    matrix. The operator has diagonal blocks zero, the upper-right block
+    ``-A.T``, and the lower-left block ``A``. For an ``(n, k)`` matrix
+    ``X``, return ``exp(t * operator) @ X`` without forming that exponential.
     """
     # np = Vh.shape[1]   # 50
     p = Vh.shape[1]

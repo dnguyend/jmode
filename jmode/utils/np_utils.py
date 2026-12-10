@@ -1,44 +1,47 @@
-"""various utils for the project
-"""
+"""NumPy helpers for matrix algebra and scalar functions."""
 import numpy as np
 import numpy.linalg as la
 from numpy.random import randn, uniform
 
 
 def pos(x):
-    """ max(x, 0), jit friendly
-    """
+    """Return the elementwise positive part of a real scalar or array."""
     return 0.5*(x+np.abs(x))
 
 
 def asym(mat):
+    """Return the skew-symmetric part ``(mat - mat.T) / 2`` of a square matrix."""
     return 0.5*(mat - mat.T)
 
 
 def sym2(mat):
+    """Return ``mat + mat.T`` for a square matrix."""
     return mat + mat.T
 
 
 def sym(a):
+    """Return the symmetric part ``(a + a.T) / 2`` of a square matrix."""
     return 0.5*sym2(a)
 
 
 def lyapunov(a, b):
-    """solve aU + Ua = b
-    A, B, U are symmetric
+    """Solve ``a @ u + u @ a = b`` for real symmetric matrices.
+
+    The eigenvalues of ``a`` must have nonzero pairwise sums.
     """
     yei, yv = la.eigh(a)
     return yv@((yv.T@b@yv)/(yei[:, None] + yei[None, :]))@yv.T
 
 
 def vcat(x, y):
-    """vertical concatenate
-    """
+    """Concatenate arrays along their first axis with matching trailing shapes."""
     return np.concatenate([x, y], axis=0)
 
 
 def sinc(x):
-    """ better sinc than
+    """Return the unnormalized sinc ``sin(x) / x`` of a real scalar.
+
+    A small-argument branch returns the limiting value 1 near zero.
     """
     if np.abs(x) <= 1e-20:
         return 1
@@ -46,15 +49,16 @@ def sinc(x):
 
 
 def sinc1(x):
-    """sinc1 is dsinc/x
-    """
+    """Evaluate ``dsinc(x) / x`` for a real scalar, with limit ``-1/3`` at zero."""
     if np.abs(x) < 1e-6:
         return -1/3 + x*x/2/3/5
     return (x*np.cos(x)-np.sin(x))/x/x/x
 
 
 def sinc2(x):
-    """ helper  function, derivative of sinc1 = x*sinc2(x)
+    """Evaluate the derivative of ``sinc1`` divided by ``x`` for a real scalar.
+
+    A series near zero gives the limit ``1/15``.
     """
     if np.abs(x) < 1e-3:
         return 1/15 - x*x/210 + x*x*x*x / 7560
@@ -62,22 +66,21 @@ def sinc2(x):
 
 
 def dsinc(x):
-    """Derivative of sinc
-    """
+    """Evaluate the derivative of the unnormalized sinc for a real scalar."""
     if np.abs(x) < 1e-6:
         return -1/3*x + x*x*x/30
     return (x*np.cos(x) - np.sin(x))/x/x
 
 
 def dsinc1(x):
-    """sinc1 is dsinc/x
-    dsinc1 is its derivative
-    """
+    """Evaluate the derivative ``x * sinc2(x)`` for a real scalar."""
     return x*sinc2(x)
 
 
 def complement_basis_for_vector(xraw):
-    """ complement basis of xraw, a non zero vector. Assume  x[0] !=0
+    """Return an orthonormal basis for the complement of a nonzero real vector.
+
+    For ``xraw`` of length ``n``, the output has shape ``(n, n-1)``.
     """
     x = xraw/np.sqrt(np.sum(xraw*xraw))
     q = 2.*(x[0] > 0) - 1
@@ -89,14 +92,19 @@ def complement_basis_for_vector(xraw):
 
 
 def esqrtm(x):
-    """ sqrtm by eigenvalue
+    """Return the real symmetric square root by eigendecomposition.
+
+    The eigenvalues of ``x`` must be nonnegative at working precision.
     """
     ei, ev = la.eigh(x)
     return ev@(np.sqrt(ei)[:, None]*ev.T)
 
 
 def make_complement_basis(x):
-    """ make complement basis of     
+    """Complete a real orthonormal frame to an orthogonal basis.
+
+    ``x`` has shape ``(n, p)`` and its first ``p`` rows form an invertible
+    block. The output has shape ``(n, n-p)``.
     """
     n, p = x.shape
     P = esqrtm(x[:p, :].T@x[:p, :])
@@ -107,7 +115,11 @@ def make_complement_basis(x):
 
 
 def generate_symmetric_tensor(k, m):
-    """Generating symmetric tensor size k,m
+    """Legacy entry for generating a symmetric tensor with ``m`` axes of length ``k``.
+
+    The implementation currently raises ``TypeError`` when drawing its
+    first sample. Use :func:`jmode.utils.utils.generate_symmetric_tensor`
+    for this operation.
     """
     mat = np.full(tuple(m*[k]), np.nan)
     current_idx = m*[0]
@@ -160,7 +172,10 @@ def _fill_symmetric(p_raw, k):
 
 
 def tv_mode_product(tensor, x, modes):
-    """ Evaluating tensor subsituting x for the last modes times indices
+    """Contract the final ``modes`` axes of ``tensor`` with a common vector.
+
+    Each contracted axis must have length ``len(x)``. The remaining axes
+    retain their original order.
     """
     v = tensor
     for _ in range(modes):
@@ -179,7 +194,11 @@ def _gen_so_inertia_matrix(key, n):
 
 
 def rand_positive_definite(n, bounds=None):
-    """ generate a positive definite matrix of size n
+    """Legacy entry for sampling an ``n`` by ``n`` positive definite matrix.
+
+    The implementation currently raises ``TypeError`` in its call to
+    NumPy's random sampler. Use :func:`jmode.utils.utils.rand_positive_definite`
+    for this operation.
     """
     # n2 = (n*(n-1)) // 2
     mat, key = randn((n, n))
@@ -224,7 +243,11 @@ def _inv_so_metric_opt(lu_mat, a):
 
 
 def unvec_skew(v):
-    """ unravel a n(n-1)//2 vector to anti hermitian matrix
+    """Legacy entry for decoding strict upper-triangle coordinates.
+
+    This routine uses a JAX-style indexed update on a NumPy array and
+    raises ``AttributeError``. The working decoder is
+    :func:`jmode.utils.utils.unvec_skew`.
     """
     sqrt2 = np.sqrt(2.)
     rows = .5 * (1 + np.sqrt(1 + 8 * v.shape[0]))
@@ -236,7 +259,10 @@ def unvec_skew(v):
 
 
 def unvec_anti_hermitian(v):
-    """ unravel a n(n-1)//2 vector to anti hermitian matrix
+    """Legacy entry for decoding coordinates into a skew matrix.
+
+    This routine raises ``AttributeError`` at its indexed update on a NumPy
+    array. For real inputs use :func:`jmode.utils.utils.unvec_anti_hermitian`.
     """
     sqrt2 = np.sqrt(2)
     rows = .5 * (1 + np.sqrt(1 + 8 * len(v)))
@@ -247,17 +273,10 @@ def unvec_anti_hermitian(v):
 
 
 def unvech(v):
-    """ Unvvectorize a symmetric matrix to a real vector
-    Undoing the vech operation.
-    sqrt2*upper triangular part concatenate with diagonal
-    This is compatible with the trace(a@b) metric
+    """Legacy entry for decoding upper-triangle symmetric coordinates.
 
-    Parameters
-    ----------
-    v  : A vector
-    Returns
-    ----------
-    the symmetric matrix undoing the vech operation
+    This routine raises ``AttributeError`` at its indexed update on a NumPy
+    array. The working decoder is :func:`jmode.utils.utils.unvech`.
     """
     sqrt2 = np.sqrt(2)
     # quadratic formula, correct fp error
@@ -275,8 +294,7 @@ def unvech(v):
 
 
 def lie(a, b):
-    """ Lie Bracket
-    """
+    """Return the matrix commutator ``a @ b - b @ a``."""
     return a@b - b@a
 
 

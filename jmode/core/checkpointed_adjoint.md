@@ -8,6 +8,12 @@ integration. To recover a missing state, restart the forward solver from the
 checkpoint on its left. Recover the whole interval in one pass, use its states
 for the adjoint steps, and reuse the temporary storage for the next interval.
 
+The path payoff can return a vector of quantities at each time node. JMODE
+integrates each component, then applies `path_reduce` to the vector of
+integrals. The reducer's scalar output is added to the terminal payoff to
+form the objective. For example, the ring oscillator objective applies its
+weighted positive-part sum after integrating the individual rates.
+
 ### Checkpoint schedule
 
 Let $N$ be the number of integration steps and $r$ the length of the last
@@ -64,7 +70,7 @@ forward integration. During the reverse sweep, it reconstructs the interior of
 one checkpoint interval at a time. Both storage modes use the same
 `_adjoint_step` on the recovered or stored pairs. The unconstrained variant
 shares this algorithm and uses an empty multiplier array.
-[Adjoint implementation](parametrized_ode.py) · [Unconstrained implementation](unconstrained_parametrized_ode.py)
+[Adjoint implementation](./parametrized_ode.py) · [Unconstrained implementation](./unconstrained_parametrized_ode.py)
 
 ### Using the two storage modes
 

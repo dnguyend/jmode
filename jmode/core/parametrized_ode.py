@@ -8,13 +8,21 @@ import jax.numpy as jnp
 from ..manifolds.global_manifold import GlobalManifold
 from .quadrature import integration_weights
 
+#: A Python number or JAX array used for times, weights, or payoff values.
 type Numeric = float | Array
+#: A callback taking time, state, and parameters and returning a payoff value.
 type Payoff[Params] = Callable[[Numeric, Array, Params], Numeric]
+#: A scalar payoff callback returning its value, state derivative, and parameter derivative.
 type PayoffWithGradient[Params] = Callable[[Numeric, Array, Params], tuple[Numeric, Array, Params]]
+#: A path callback returning an integrand or the scalar integrand with its two derivatives.
 type PathPayoff[Params] = Callable[[Numeric, Array, Params], Numeric | tuple[Numeric, Array, Params]]
+#: A scalar function evaluated on the integrated path integrand.
 type PathReducer = Callable[[Array], Numeric]
+#: Two arrays of forward states and their matching multipliers, stacked by node.
 type Trajectory = tuple[Array, Array]
+#: Terminal state, terminal payoff, path integral, and total objective.
 type IntegrationResult = tuple[Array, Numeric, Array, Numeric]
+#: Initial state, result state, payoff values, four derivative contributions, and total gradient.
 type AdjointResult[Params] = tuple[
     Array, Array, Numeric, Array, Numeric, Params, Params, Params, Params, Params
 ]
@@ -22,7 +30,11 @@ type _AdjointCarry[GradientState] = tuple[Array, Array, GradientState, GradientS
 
 
 class ForwardTolerances(NamedTuple):
-    """Absolute infinity-norm tolerances for the two forward residuals."""
+    """Absolute infinity-norm tolerances for a forward step.
+
+    ``step`` bounds the residual of the discrete step equation and
+    ``constraint`` bounds the manifold constraint at its endpoint.
+    """
 
     step: Numeric
     constraint: Numeric
@@ -44,7 +56,13 @@ class StepConvergenceError(RuntimeError):
 
 
 class ForwardStatus(NamedTuple):
-    """First failed step (one-based), or step 0 and the last accepted diagnostics."""
+    """Forward status with one-based index of the first failed step.
+
+    ``step=0`` means success and carries the last accepted diagnostics.
+    ``t0`` and ``t1`` are the step endpoints. The two residuals are infinity
+    norms, ``iterations`` counts forward iterations, and ``finite`` records
+    whether the endpoint, multiplier, and both residuals were finite.
+    """
 
     step: Array
     t0: Array
@@ -58,6 +76,7 @@ class ForwardStatus(NamedTuple):
 
     @property
     def ok(self) -> Array:
+        """Return whether the forward steps succeeded."""
         return self.step == 0
 
     def raise_if_failed(self) -> None:
@@ -81,7 +100,12 @@ class TransposeConvergenceError(RuntimeError):
 
 
 class TransposeStatus(NamedTuple):
-    """First failed reverse step (one-based), or step 0 when no solve failed."""
+    """Transpose status with one-based index of the first failed reverse step.
+
+    ``step=0`` means success. The diagnostic includes the step endpoints,
+    relative residual of the preconditioned equation, tolerance ``rtol``,
+    iteration count and limit, and finiteness of the residual and covectors.
+    """
 
     step: Array
     t0: Array
@@ -94,9 +118,11 @@ class TransposeStatus(NamedTuple):
 
     @property
     def ok(self) -> Array:
+        """Return whether the transpose solves succeeded."""
         return self.step == 0
 
     def raise_if_failed(self) -> None:
+        """Raise :class:`TransposeConvergenceError` outside JAX transformations."""
         if int(self.step) != 0:
             raise TransposeConvergenceError(self)
 
@@ -113,6 +139,7 @@ class AdjointStatus(NamedTuple):
 
     @property
     def ok(self) -> Array:
+        """Return whether both the forward grid and reverse sweep succeeded."""
         return self.forward.ok & self.transpose.ok
 
     def __getattr__(self, name: str) -> Array:
@@ -121,6 +148,7 @@ class AdjointStatus(NamedTuple):
         raise AttributeError(name)
 
     def raise_if_failed(self) -> None:
+        """Raise the convergence error for the failed forward or reverse step."""
         self.forward.raise_if_failed()
         self.transpose.raise_if_failed()
 
@@ -195,8 +223,10 @@ def _after_adjoint(forward: ForwardStatus, initial: TransposeStatus, evaluate):
 def checkpoint_grid(n_steps: int, r: int) -> list[int]:
     """Return increasing checkpoint indices, including 0 and N.
 
-    Example: checkpoint_grid(30, 2) -> [0, 6, 13, 19, 24, 28, 30].
-    30 is the terminal endpoint, also stored transiently in the forward pass.
+    ``n_steps`` is nonnegative and ``r`` is the positive target length of
+    the last interval. Starting at ``n_steps``, the backward spacings are
+    ``r, r+2, r+3, ...``, with the last backward spacing capped at node zero.
+    ``checkpoint_grid(30, 2)`` returns ``[0, 6, 13, 19, 24, 28, 30]``.
     """
     n_steps, r = int(n_steps), int(r)
     if n_steps < 0 or r < 1:
@@ -218,7 +248,14 @@ def checkpoint_grid(n_steps: int, r: int) -> list[int]:
 
 
 class ParametrizedODE():
-    """Parametrized ODE with constrained steps on a manifold."""
+    """Parametrized ODE with constrained steps on a manifold.
+
+    Subclasses supply :meth:`x_0` and :meth:`vector_field`. ``man`` provides
+    the constraint, projection, and normal-space operations. Pass a
+    ``Kfunc`` subclass as ``ambient_integrator_class``. The solver constructs
+    it with this ODE as its argument. ``static_pars`` contains the fixed
+    problem data used by the subclass.
+    """
     def __init__(self, man: GlobalManifold,
                  ambient_integrator_class: Type,
                  static_pars: list) -> None:
@@ -228,36 +265,47 @@ class ParametrizedODE():
         self.F_ymu_tol = 1e-8  # Relative tolerance for the transpose solve.
 
     def name(self) -> str:
-        """ name of the manifold.
-        """
+        """Return a descriptive name for the ODE subclass."""
         raise NotImplementedError
 
     def x_0(self, alph: Array) -> Array:
-        """ initial point
-        """
+        """Return the initial state on the manifold for the given parameters."""
         raise NotImplementedError
 
     def vector_field(self, t: Numeric, x: Array, alp: Array) -> Array:
+        """Evaluate the ambient vector field at time ``t`` and state ``x``.
+
+        Return an array with the state shape. Ambient integrators can call
+        this method at intermediate states in the ambient space.
+        """
         raise NotImplementedError
 
     @jit(static_argnums=(0,))
     def da_x_0(self, alp: Array, dalp: Array) -> tuple[Array, Array]:
+        """Return the initial state and its JVP in parameter direction ``dalp``."""
         return jvp(self.x_0, (alp,), (dalp,))
 
     @jit(static_argnums=(0,))
     def da_x_0_T(self, alp: Array, b: Array) -> Array:
+        """Pull back the initial-state cotangent ``b`` to parameter space."""
         # return grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
         return vjp(self.x_0, alp)[1](b)[0]
 
     @jit(static_argnums=(0,))
     def dxa_vector_field(self, t: Numeric, x: Array, alp: Array,
                          dx: Array, dalp: Array) -> tuple[Array, Array, Array]:
+        """Return the field and its separate state and parameter JVPs.
+
+        The tuple entries are the field value, the derivative along ``dx``,
+        and the derivative along ``dalp``.
+        """
         return *jvp(lambda x: self.vector_field(t, x, alp), (x,), (dx,)), \
             jvp(lambda alp: self.vector_field(t, x, alp), (alp,), (dalp,))[1]
 
     @jit(static_argnums=(0,))
     def da_vector_field_adj(self, t: Numeric, x: Array,
                             alp: Array, pp: Array) -> Array:
+        """Pull back field cotangent ``pp`` with respect to the parameters."""
         # return grad(lambda alp: self.man.inner_ambient(
         #    self.vector_field(t, x, alp), a))(alp)
         return vjp(lambda alp: self.vector_field(t, x, alp), alp)[1](pp)[0]
@@ -265,13 +313,13 @@ class ParametrizedODE():
     @jit(static_argnums=(0,))
     def partial_x_vector_field_adj(
             self, t: Numeric, x: Array, alp: Array, pp: Array) -> Array:
-        """
-        """
+        """Pull back field cotangent ``pp`` with respect to the state."""
         # return grad(lambda x: self.man.inner_ambient(
         #    self.vector_field(t, x, alp), pp))(x)
         return vjp(lambda x: self.vector_field(t, x, alp), x)[1](pp)[0]
 
     def initialize_mu(self) -> Array:
+        """Return a zero multiplier with the shape of the constraint."""
         return self.man.zeros_coshape()
 
     def _advance(self, t0: Numeric, t1: Numeric, y0: Array, y: Array, mu: Array,
@@ -356,6 +404,8 @@ class ParametrizedODE():
                      forward_tolerances: ForwardTolerances | None = None) -> tuple[Array, Array]:
         """Return the accepted endpoint and multiplier, or raise in Python.
 
+        ``y0`` is the starting state. ``y`` and ``mu`` are initial guesses
+        for the endpoint and multiplier. ``n_iters`` bounds the solve.
         Under JIT, failed floating-point results are NaN. Use
         ``forward_step_with_status`` for diagnostics under JIT.
         """
@@ -378,6 +428,12 @@ class ParametrizedODE():
     def backward_step(
             self, t1: Numeric, t0: Numeric, y0: Array, y: Array,
             mu: Array, alp: Array, n_iters: int) -> tuple[Array, Array]:
+        """Iterate the inverse step equations for a known endpoint ``y``.
+
+        Start at the guesses ``y0`` and ``mu`` and return the recovered
+        state at ``t0`` and the updated multiplier after ``n_iters`` iterations.
+        The checkpointed adjoint uses forward replay from saved nodes.
+        """
         man = self.man
         abi = self.ambient_integrator
 
@@ -400,6 +456,13 @@ class ParametrizedODE():
             path_sum: Numeric | None = None,
             forward_tolerances: ForwardTolerances | None = None,
     ) -> dict[int, tuple[Array, Array]] | tuple[dict[int, tuple[Array, Array]], Numeric | None]:
+        """Integrate a segment and return selected state–multiplier pairs.
+
+        The result maps grid indices to pairs. It includes the two endpoints
+        and the indices in ``initially_saved``. With ``path_payoff``, also
+        return the accumulator obtained by adding each right node value
+        times its supplied ``weights`` entry to the initial ``path_sum``.
+        """
         # Always save the initial and final states
         indices = sorted((set(initially_saved) | {len(ts) - 1}) - {0})
         (states, multipliers), path_sum, status = self._forward_checkpoints(
@@ -632,16 +695,20 @@ class ParametrizedODE():
             forward_tolerances: ForwardTolerances | None = None,
             adjoint_rtol: Numeric | None = None,
     ) -> AdjointResult[Params]:
-        """Differentiate the objective computed by integrate with the same quadrature.
+        """Differentiate the scalar objective computed by :meth:`integrate`.
+
+        With ``path_reduce``, the path callback returns just the scalar or
+        vector integrand. The solver integrates each component using the
+        chosen quadrature, then applies the reducer to the integral to get
+        a scalar path contribution. The adjoint applies the reducer's
+        pullback in a single reverse sweep.
 
         With ``store_trajectory=True``, save the full forward trajectory.
         The default uses checkpoints and a reusable buffer for one interval.
         Both modes run the adjoint sweep in compiled loops.
 
-        With ``path_reduce``, the path callback returns just the integrand.
-        The reducer maps its (possibly vector-valued) integral to a scalar.
-        Return the unreduced integral in slot 4 and the total scalar objective
-        in slot 5. Apply the reducer's pullback in a single adjoint sweep.
+        The unreduced integral is at index ``3`` and the total scalar
+        objective is at index ``4``. The total gradient is the last entry.
 
         ``adjoint_rtol`` sets the transpose solve's relative tolerance.
         The default is the current ``F_ymu_tol`` with a floor of four machine
@@ -759,6 +826,11 @@ class ParametrizedODE():
                                              tuple[Numeric, Array, Array]],
                    ts: Array, n_inner: int) ->\
             IntegrationResult:
+        """Integrate with the legacy unrolled loop and right-endpoint quadrature.
+
+        The result has the same layout as :meth:`integrate` without a
+        returned trajectory.
+        """
         return _checked_result(*self._integrate_legacy_with_status(
             alp, fg_path_pay_off, fg_final_pay_off, ts, n_inner))
 
@@ -792,7 +864,12 @@ class ParametrizedODE():
             path_reduce: PathReducer | None = None,
             forward_tolerances: ForwardTolerances | None = None,
     ) -> IntegrationResult | tuple[IntegrationResult, Trajectory]:
-        """Integrate the ODE and weight the path payoff at each grid point.
+        """Integrate the ODE and evaluate its scalar objective.
+
+        With ``path_reduce``, the path callback returns just the scalar or
+        vector integrand. Each component is integrated using the node weights.
+        The reducer maps the resulting integral to a scalar contribution,
+        which is added to the terminal payoff to form the objective.
 
         The right rule uses the actual interval widths. The other rules
         assume a uniform time grid.
@@ -800,9 +877,8 @@ class ParametrizedODE():
         With ``store_trajectory=True``, return the usual result and a pair of
         arrays containing the states and multipliers at the ends of the steps.
 
-        With ``path_reduce``, the path callback returns the integrand alone.
-        The third return value is its unreduced integral. The fourth is the
-        scalar terminal payoff plus ``path_reduce(integral)``.
+        The third return value is the unreduced path integral. The fourth is
+        the scalar objective.
 
         Both residual infinity norms must satisfy their absolute tolerances.
         By default each is max(1e-10, 32 * machine epsilon of the state dtype).
@@ -923,6 +999,11 @@ class ParametrizedODE():
             y0: Array, y: Array, mu: Array,
             alp: Array, ry: Array, rmu: Array, n_inner: int) \
             -> tuple[Array, Array]:
+        """Run the legacy fixed-count preconditioned transpose iteration.
+
+        Return the candidate covectors after ``n_inner`` iterations.
+        For a convergence-checked solve use :meth:`solve_kpp_inv_F_ymu_adj`.
+        """
         mnf = self.man
         abi = self.ambient_integrator
 
@@ -952,8 +1033,12 @@ class ParametrizedODE():
               y0: Array, y: Array,
               mu: Array, alp: Array,
               dy: Array, dmu: Array) -> tuple[list[Array], list[Array]]:
-        """ directional derivative of ymu in direction dymu. F_ymu in the paper
-        True value y of forward_step is given
+        """Evaluate the step residuals and their directional derivatives.
+
+        ``t`` is the step's start time and ``h`` its width. The two returned
+        lists contain the step and constraint residuals, and their JVPs
+        with respect to endpoint ``y`` and multiplier ``mu`` along
+        ``(dy, dmu)``.
         """
         mnf = self.man
         abi = self.ambient_integrator
@@ -972,7 +1057,12 @@ class ParametrizedODE():
             alp: Array, ry: Array, rmu: Array,
             n_inner: int | Array, *, adjoint_rtol: Numeric | None = None,
     ) -> tuple[Array, Array]:
-        """Solve the transpose system at a converged forward endpoint."""
+        """Solve the transpose system at a converged forward endpoint.
+
+        ``tf`` is the end time and ``h`` the step width. The right-hand sides
+        for the state and multiplier are ``ry`` and ``rmu``. Return the
+        two covectors in that order.
+        """
         if adjoint_rtol is None:
             adjoint_rtol = _default_transpose_rtol(self.F_ymu_tol, ry)
         result, status = self._solve_F_ymu_adj(tf - h, h, y0, y, mu, alp, ry, rmu, n_inner, adjoint_rtol)

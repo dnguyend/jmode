@@ -103,6 +103,18 @@ python -m pip install -r requirements-notebooks.txt
 JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m jupyterlab
 ```
 
+## Build the API documentation
+
+From the repository root, use the library's Python environment to build the
+[core and utilities reference](docs/index.md).
+
+```bash
+python -m pip install -r requirements-docs.txt
+python -m sphinx -W -b html docs docs/_build/html
+```
+
+Open `docs/_build/html/index.html` in your browser.
+
 ## Run the regression tests
 
 The regression suite uses `unittest` and runs with the library requirements
