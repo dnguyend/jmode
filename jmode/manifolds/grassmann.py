@@ -14,7 +14,6 @@ class Grassmann(GlobalManifold):
         self.coshape = (p, p)        
         self.dim = (n-p)*p
 
-    @jit(static_argnums=(0,))
     def name(self) -> str:
         return f"Grassmann({self.shape})"
 
