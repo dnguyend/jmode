@@ -22,7 +22,7 @@ def main():
     initial.add_argument("--preset", type=Path, help="use the exact settings in this preset JSON")
     parser.add_argument("--resume-from", type=Path, metavar="RUN_JSON",
                         help="resume a completed checkpoint into a new output directory")
-    parser.add_argument("--max-runs", type=int, default=10, help="cumulative SLSQP run limit")
+    parser.add_argument("--max-runs", type=int, default=5, help="cumulative SLSQP run limit (default 5)")
     parser.add_argument("--maxiter", type=int, default=200, help="cumulative major iteration limit")
     args = parser.parse_args()
     if args.max_runs < 1 or args.maxiter < 1:

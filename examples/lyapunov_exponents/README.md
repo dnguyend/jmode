@@ -28,8 +28,7 @@ of 0.01.
 The system has `m` oscillators in the ring and one driver. Case (a) caps
 total SLSQP iterations at 100. The reported case (a) resumed after iteration
 4. The reproduction command starts at the preset initial point. Cases (b)
-and (c) cap total SLSQP iterations at 200 and allow up to five and ten
-SLSQP runs, respectively.
+and (c) each allow up to five SLSQP runs and 200 total SLSQP iterations.
 
 Find `selected_fit_table.tex`, the three convergence plots, and
 `adjoint_storage_timing_table.tex` in `output/paper/paper_files/`. The timing
@@ -40,7 +39,8 @@ Each fit directory contains `run.json` and its exact `preset.json`.
 
 ## Run case (c) on its own
 
-The command below starts the fit at equal damping for `D=3.2`.
+The command below starts the fit at equal damping for `D=3.2` with a cap of
+five SLSQP runs.
 
 ```bash
 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 python -m examples.lyapunov_exponents.run_ring_oscillator_trial \

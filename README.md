@@ -45,7 +45,7 @@ Run the paper-scale experiments on JAX's CPU backend in double precision.
 python scripts/reproduce_paper.py --full
 ```
 
-The full run can take hours. It writes PDF figures and LaTeX table fragments
+The full run can take hours. It writes PDF figures and LaTeX files
 to `output/paper/paper_files/`. Each stage has a directory under `output/paper/`
 with its numerical results and `stage.log`. The run's `manifest.json` records
 the stage status, software versions, and a fingerprint of the code and inputs.
@@ -66,6 +66,25 @@ from its initial damping vector and leaves the partial history under
 Fitted values can vary across numerical environments. LAPACK builds can
 produce different simulated IPCA draws from the same seed, and wall times
 depend on the CPU.
+
+### Find the paper outputs
+
+The filenames below are relative to `output/paper/paper_files/`.
+
+| Result | File |
+| --- | --- |
+| Table 6.1, ring oscillator integration and gradient timings | `adjoint_storage_timing_table.tex` |
+| Table 6.2, ring oscillator damping fits | `selected_fit_table.tex` |
+| Table 7.1, Neural IPCA adjoint accuracy in windows 1, 16, and 31 | `neural_ipca_adjoint_accuracy_table.tex` |
+| Linkage landing figures and training convergence | `linkage_5_trajectory.pdf`, `linkage_20_snapshots.pdf`, `constrained_dyn_5.pdf`, `constrained_dyn_20.pdf` |
+| Linkage adjoint accuracy and grid feasibility | `linkage_adjoint_accuracy_table.tex` |
+| First-window Neural IPCA convergence | `training_progress_first_period_detail.pdf` |
+| Expanding-window R² summary and plot | `neural_ipca_r2_summary.tex`, `r2_by_window.pdf` |
+| Large synthetic Neural IPCA gradient accuracy and convergence | `neural_ipca_large_adjoint_jvp_error_table.tex`, `neural_ipca_large_convergence.pdf` |
+
+For the large synthetic experiment, the 24-period row of the accuracy table
+uses the training horizon. The `Fit time` line in
+`output/paper/ipca_large/stage.log` records the wall time for the 100 Adam updates.
 
 ## Examples
 

@@ -265,7 +265,7 @@
       0.05
     ],
     "iteration_limit": 200,
-    "run_limit": 10,
+    "run_limit": 5,
     "label": "c",
     "name": "m15_D3p2_equal_weighted_positive_le_slsqp",
     "initial_z": [
