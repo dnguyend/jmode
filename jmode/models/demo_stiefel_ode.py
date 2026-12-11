@@ -11,9 +11,10 @@ type Numeric = float | Array
 
 
 class ParametrizedStiefelODEDemo(ParametrizedODE):
-    """
-    simplest form:
-    brownian + a base density A x
+    """Evolve an ordered Stiefel frame under a projected linear field.
+
+    The drift acts on the flattened frame. The final parameter block
+    displaces the initial frame before its polar retraction.
     """
     def __init__(self, man: Stiefel,
                  ambient_integrator_class: Type,
@@ -36,8 +37,7 @@ class ParametrizedStiefelODEDemo(ParametrizedODE):
 
     @jit(static_argnums=(0,))
     def x_0(self, alp: Array) -> Array:
-        """ initial point
-        """
+        """Retract the displaced initial frame."""
         _, _, a_x = self._split_alpha(alp)
         return self.man.approx_nearest(self.x_0_base + a_x)
 
@@ -72,6 +72,7 @@ class ParametrizedStiefelODEDemo(ParametrizedODE):
 
     @jit(static_argnums=(0,))
     def vector_field(self, t: Numeric, x: Array, alp: Array) -> Array:
+        """Apply the linear drift and project onto the frame tangent space."""
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         return self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
 

@@ -10,9 +10,10 @@ type Numeric = float | Array
 
 
 class ParametrizedGrassmannODEDemo(ParametrizedODE):
-    """
-    simplest form:
-    brownian + a base density A x
+    """Evolve a Grassmann representative under a projected linear field.
+
+    A time-dependent bidiagonal operator acts along the rows of the frame.
+    Horizontal projection gives the corresponding subspace motion.
     """
     def __init__(self, man: Grassmann,
                  ambient_integrator_class: Type,
@@ -35,8 +36,7 @@ class ParametrizedGrassmannODEDemo(ParametrizedODE):
 
     @jit(static_argnums=(0,))    
     def x_0(self, alp):
-        """ initial point
-        """        
+        """Retract the displaced initial frame."""
         _, _, a_x = self._split_alpha(alp)
         return self.man.approx_nearest(self.x_0_base + a_x)
 
@@ -68,13 +68,13 @@ class ParametrizedGrassmannODEDemo(ParametrizedODE):
 
     @jit(static_argnums=(0,))    
     def vector_field(self, t, x, alp):
+        """Apply the row-wise linear drift and project horizontally."""
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         return self.man.hproj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
 
     @jit(static_argnums=(0,))    
     def da_x_0(self, alp, dalp):
-        """ return jax.jvp(self.x_0, (alp,), (dalp,))[1]
-        """
+        """Return the initial frame and its JVP along ``dalp``."""
         _, _, a_x = self._split_alpha(alp)
         _, _, da_x = self._split_alpha(dalp)
 
@@ -83,8 +83,7 @@ class ParametrizedGrassmannODEDemo(ParametrizedODE):
 
     @jit(static_argnums=(0,))    
     def da_x_0_T(self, alp, b):
-        """ return jax.grad(lambda alp: jnp.sum(ftm_ode.x_0(alp)*b))(alp)
-        """
+        """Pull an initial-frame cotangent back to the displacement parameters."""
         n, p = self.man.shape
         _, _, a_x = self._split_alpha(alp)
 

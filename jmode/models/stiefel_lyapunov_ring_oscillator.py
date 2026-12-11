@@ -119,9 +119,11 @@ class StiefelLyapunovEvolvingRingOscillatorODE(StiefelLyapunovRingOscillatorODE)
     """
 
     def x_0(self, alp):
+        """Return the supplied combined initial state from ``(d, x0)``."""
         return alp[1]
 
     def rhs(self, z, d):
+        """Evaluate the physical oscillator dynamics with damping vector ``d``."""
         m = d.shape[0]
         y, u = z[:2]
         q, v = z[2:2 + m], z[2 + m:]
@@ -134,10 +136,12 @@ class StiefelLyapunovEvolvingRingOscillatorODE(StiefelLyapunovRingOscillatorODE)
 
     @jit(static_argnums=(0,))
     def Ax(self, t, x, alp):
+        """Apply the current oscillator Jacobian to the frame columns in ``x``."""
         return self._ax_at_state(x[:, 0], x[:, 1:], alp[0])
 
     @jit(static_argnums=(0,))
     def vector_field(self, t, x, alp):
+        """Evolve the oscillator state and its orthonormal frame together."""
         frame = x[:, 1:]
         ax = self.Ax(t, x, alp)
         projected = frame.T @ ax
@@ -146,5 +150,6 @@ class StiefelLyapunovEvolvingRingOscillatorODE(StiefelLyapunovRingOscillatorODE)
 
     @jit(static_argnums=(0,))
     def bfun(self, t, x, alp):
+        """Return the upper triangular correction for the current frame."""
         projected = x[:, 1:].T @ self.Ax(t, x, alp)
         return projected - self.loskew(projected)

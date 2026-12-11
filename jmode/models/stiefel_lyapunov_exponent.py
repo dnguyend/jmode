@@ -24,6 +24,7 @@ class StiefelLEODEBase(ParametrizedODE, ABC):
 
     @classmethod
     def loskew(cls, A):
+        """Subtract the transpose of the strict lower triangle from itself."""
         B = jnp.tril(A, -1)
         return B - B.T
 

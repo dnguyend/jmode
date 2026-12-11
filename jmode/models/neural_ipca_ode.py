@@ -55,8 +55,10 @@ def _grassmann_field(frame: Array, velocity: Array, x: Array) -> Array:
 
 
 class aMLPManifoldParameters(nnx.Module):
-    """ This class represent the overall parameters
-    model is the Neural model from an aMLP class    
+    """Bundle the fiber network, ambient initial state, and velocity coordinates.
+
+    For a factor state of shape ``(n + 1, p)``, the two trainable coordinate
+    arrays have shapes ``(n + 1, p)`` and ``(n - p, p)`` respectively.
     """
     def __init__(self, model: nnx.Module, mnf: Factor) -> None:
         self.model = model  # Holds network parameters (v1)
@@ -66,7 +68,11 @@ class aMLPManifoldParameters(nnx.Module):
         self.a_eta_0 = nnx.Param(zeros((n1-1-p, p)))
 
     def randomize_x_eta(self, rngs: nnx.Rngs, x_0_base: Array) -> None:
-        """generate a point near x_0_base
+        """Replace the initial state and velocity coordinates with random draws.
+
+        The initial-state draw is a projected Gaussian perturbation of
+        ``x_0_base``. Retraction takes place when the ODE evaluates its
+        initial state.
         """
         n1, p = self.man.shape
 
@@ -77,8 +83,7 @@ class aMLPManifoldParameters(nnx.Module):
         self.a_eta_0 = nnx.Param(random.normal(rngs.params(), (n1-1-p, p)))
 
     def set_x_eta_0(self, x_0: Array, a_eta_0) -> None:
-        """
-        """
+        """Replace both trainable arrays with the supplied initial coordinates."""
         n1, p = self.man.shape
 
         self.a_x_0 = nnx.Param(x_0)
@@ -86,6 +91,7 @@ class aMLPManifoldParameters(nnx.Module):
         self.a_eta_0 = nnx.Param(a_eta_0)
 
     def ambient_x_0(self) -> nnx.Param[Array]:
+        """Return the ambient initial-state parameter before retraction."""
         return self.a_x_0
 
     def _initial_frame_and_transport(self) -> tuple[Array, Array]:
@@ -120,10 +126,11 @@ class aMLPManifoldParameters(nnx.Module):
 
 
 class aMLP(nnx.Module):
-    """ This class is for a neural model.
-        Returning the neural calculation using the paramenters and the manifold position x
-        parametrize a (n+1)*p matrix $(X, b)$
-        The MLP takes as input the n-dimensional vector X*b.T, and output a p dimensional vector
+    """Compute the factor-coordinate field from the characteristic-space vector.
+
+    The network takes ``X @ b`` as input. Its final output has one
+    coefficient per row of the factor state. Multiplying by the full
+    state converts those coefficients to a vector with ``p`` entries.
     """
     def __init__(self, mnf: Factor, *, rngs: nnx.Rngs, dtype: DTypeLike=jnp.float32) -> None:
         n1, p = mnf.shape[0], mnf.shape[1]
@@ -132,6 +139,7 @@ class aMLP(nnx.Module):
         self.linear3 = nnx.Linear(p, n1, rngs=rngs, param_dtype=dtype)
 
     def set_zero(self):
+        """Set all three dense layers' weights and biases to zero in place."""
         self.linear1.kernel[...] = jnp.zeros_like(self.linear1.kernel[...])
         self.linear1.bias[...] = jnp.zeros_like(self.linear1.bias[...])
         self.linear2.kernel[...] = jnp.zeros_like(self.linear2.kernel[...])
@@ -147,10 +155,10 @@ class aMLP(nnx.Module):
 
 
 class NeuralIpcaODE(NeuralParametrizedODE):
-    """
-    NeuralIpcaOde
-    A vector field projecting down to a geodesic
-    on the Grassmann and a neural ODE on the fiber
+    """Model Grassmann geodesic motion and neural factor-coordinate dynamics.
+
+    Use a :class:`~jmode.manifolds.factor.Factor` manifold and an
+    :class:`aMLPManifoldParameters` module for the ODE parameters.
     """
     def __init__(self, man: Factor,
                  ambient_integrator_class: Type, static_pars: list) -> None:
@@ -166,8 +174,7 @@ class NeuralIpcaODE(NeuralParametrizedODE):
 
     @jit(static_argnums=(0,))
     def x_0(self, alp: aMLPManifoldParameters) -> Array:
-        """ initial point
-        """
+        """Retract the parameter module's ambient initial state."""
         return self.man.approx_nearest(alp.ambient_x_0())
 
     @jit(static_argnums=(0,))
@@ -195,6 +202,7 @@ class NeuralIpcaODE(NeuralParametrizedODE):
     @jit(static_argnums=(0,))
     def vector_field(self, t: Numeric, x: Array, alp: aMLPManifoldParameters) \
             -> Array:
+        """Project the combined frame and fiber field horizontally."""
         return self.man.hproj(x, alp.ambient_vector_field(x))
 
     @jit(static_argnums=(0,))

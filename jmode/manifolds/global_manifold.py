@@ -11,7 +11,11 @@ from ..utils.random import RandomKey
 
 
 class GlobalManifold(metaclass=ABCMeta):
-    """A manifold :math:`\\mathcal{M}` embedded in a vector space :math:`\\mathcal{E}` .
+    """Constraint and projection operations for an embedded manifold.
+
+    Subclasses provide the ambient state shape, the multiplier shape, and
+    the constraint and normal correction for a feasible step. The default
+    derivative products use JAX and the ambient inner product is Euclidean.
     """
     @abstractmethod
     def __init__(self) -> None:
@@ -102,6 +106,7 @@ class GlobalManifold(metaclass=ABCMeta):
         raise NotImplementedError
 
     def n_func(self, x: Array, mu: Array) -> Array:
+        """Map a constraint-space multiplier to an ambient normal correction."""
         raise NotImplementedError
 
     @jit(static_argnums=(0,))
@@ -112,6 +117,7 @@ class GlobalManifold(metaclass=ABCMeta):
         return linear_transpose(lambda mu: self.n_func(x, mu), ShapeDtypeStruct(self.coshape, x.dtype))(pp)[0]
 
     def constraint(self, y: Array) -> Array:
+        """Return zero at feasible states and residuals in ``coshape``."""
         raise NotImplementedError
 
     @jit(static_argnums=(0,))

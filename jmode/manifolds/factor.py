@@ -11,13 +11,12 @@ from .global_manifold import GlobalManifold
 
 
 class Factor(GlobalManifold):
-    """Factor manifold
+    """Stack an orthonormal loading frame above one row of factor coordinates.
+
+    ``shape`` is ``(n + 1, p)`` for ``n`` characteristics and ``p`` factors.
+    ``metric_pars`` supplies the three parameters of the factor metric.
     """
     def __init__(self, shape: tuple[int, int] | list[int], metric_pars: Array) -> None:
-        """ shape and two metric parameter alpha
-        the first n rows is for beta
-        the last is F
-        """
         self.shape = shape
         n1, p = shape
         self.coshape = (p, p)
@@ -64,6 +63,7 @@ class Factor(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def hproj(self, xf: Array, omg: Array) -> Array:
+        """Project an ambient direction horizontally using the factor metric."""
         al0, al1, al2 = self.metric_pars
         
         b = xf[-1:, :]
@@ -79,6 +79,7 @@ class Factor(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def hproj_T(self, xf: Array, omg: Array) -> Array:
+        """Pull a cotangent back through the horizontal projector."""
         al0, al1, al2 = self.metric_pars
 
         b = xf[-1:, :]
@@ -215,14 +216,12 @@ class Factor(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def approx_nearest(self, q: Array) -> Array:
-        """approximate nearest point
-        """
+        """Retract the loading frame by polar decomposition and keep the last row."""
         return jnp.concatenate([jpolar(q[:-1, :]), q[-1:, :]])
 
     @jit(static_argnums=(0,))
     def d_approx_nearest(self, q: Array, dq: Array) -> tuple[Array, Array]:
-        """ derivative of approx_nearest
-        """
+        """Return the retracted factor state and its directional derivative."""
         ei, ev = jla.eigh(q[:-1, :].T@q[:-1, :])
         vsig = jnp.sqrt(ei)
         # sig = ev@(vsig[:, None]*ev.T)
@@ -236,8 +235,7 @@ class Factor(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def d_approx_nearest_T(self, q: Array, pp: Array) -> Array:
-        """ derivative of approx_nearest
-        """
+        """Pull a cotangent back through the factor retraction."""
         ei, ev = jla.eigh(q[:-1, :].T@q[:-1, :])
         vsig = jnp.sqrt(ei)
         isig = ev@((1/vsig)[:, None]*ev.T)

@@ -8,6 +8,13 @@ from .global_manifold import GlobalManifold
 
 
 class Stiefel(GlobalManifold):
+    """Real ``(n, p)`` frames with orthonormal columns and ``p <= n``.
+
+    Multipliers are symmetric ``(p, p)`` matrices. ``alpha`` is stored as
+    part of the manifold configuration. The inherited affine projection
+    uses the Euclidean normal correction for the frame constraint.
+    """
+
     def __init__(self, shape: list | tuple, alpha: Array) -> None:
         self.shape = tuple(shape)
         n, p = shape
@@ -28,6 +35,7 @@ class Stiefel(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def constraint(self, y: Array) -> Array:
+        """Return the Gram matrix minus the identity."""
         return y.T@y - jnp.eye(y.shape[1])
 
     @jit(static_argnums=(0,))
