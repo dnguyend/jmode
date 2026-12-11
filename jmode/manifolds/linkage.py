@@ -1,5 +1,4 @@
-"""Grassmann Factor
-"""
+"""Closed chains with fixed adjacent-node distances and their tangent bundles."""
 # from functools import partial
 
 from collections.abc import Callable
@@ -40,6 +39,12 @@ def _sample_feasible(draw: Callable[[], Array], constraint: Callable[[Array], Ar
 
 
 class CircularLinkage(GlobalManifold):
+    """A closed chain with one 3D node per column of ``base_point``.
+
+    The base configuration sets the squared lengths of the ring edges.
+    Supply one positive mass per node for the position projector.
+    """
+
     def __init__(self, base_point, mass):
         self._base_point = base_point
         self.distances = self._calc_dist(base_point)
@@ -54,13 +59,11 @@ class CircularLinkage(GlobalManifold):
             jnp.sum((x[:, :-1] - x[:, 1:])**2, axis=0),
             jnp.sum((x[:, -1] - x[:, 0])**2))
 
-    @jax.jit(static_argnums=(0,))
     def name(self):
         return f"CircularLinkage({self.shape})"
 
     def aff_proj(self, x, omg):
-        """ simple (stiefel projection)
-        """
+        """Project a displacement using the mass-weighted edge constraints."""
         m = self.mass
         bc = self.cmc_bc(x)
         return omg - 1/m*self.d_constraint_adj(x, cyclic_solve(bc, self.d_constraint(x, omg)))
@@ -81,6 +84,7 @@ class CircularLinkage(GlobalManifold):
             + cyclic_solve(bc, self.hess_constraint(y, xi, 1/self.mass*pp))
 
     def constraint(self, x):
+        """Return the squared-edge residuals in cyclic order."""
         return self._calc_dist(x) - self.distances
 
     @jax.jit(static_argnums=(0,))
@@ -210,8 +214,7 @@ class CircularLinkage(GlobalManifold):
 
     @jax.jit(static_argnums=(0,))
     def aff_proj_T(self, x, omg):
-        """ adjoint of proj simple
-        """
+        """Apply the ambient transpose of the mass-weighted projector."""
         m = self.mass
         bc = self.cmc_bc(x)
         return omg - self.d_constraint_adj(x, cyclic_solve(bc, self.d_constraint(x, 1/m*omg)))
@@ -288,7 +291,10 @@ class CircularLinkage(GlobalManifold):
         
     
 class TangentCircularLinkage(GlobalManifold):
-    """
+    """Stack the positions and velocities of a closed chain in six rows.
+
+    The two constraint rows check the squared edge lengths and their time
+    derivatives. Access the position manifold as ``base``.
     """
     def __init__(self, base_point, mass):
         self.base = CircularLinkage(base_point, mass)
@@ -321,8 +327,7 @@ class TangentCircularLinkage(GlobalManifold):
 
     @jax.jit(static_argnums=(0,))
     def constraint(self, xv):
-        """ constraint for the surface is cfunc(x) = 1
-        """
+        """Return the position residual and the velocity tangency residual."""
         d = self.base.shape[0]
         return jnp.array([self.base.constraint(xv[:d, :]),
                           self.base.d_constraint(xv[:d, :], xv[d:, :])])
@@ -379,14 +384,12 @@ class TangentCircularLinkage(GlobalManifold):
             
     @jax.jit(static_argnums=(0,))
     def aff_proj(self, xv, omgdv):
-        """rescale projection
-        """
+        """Project an ambient direction onto the tangent-bundle constraints."""
         return omgdv - self.n_func(xv, self.d_constraint(xv, omgdv))
 
     @jax.jit(static_argnums=(0,))
     def aff_proj_T(self, xv, omgdv):
-        """rescale projection
-        """
+        """Apply the ambient transpose of the tangent-bundle projector."""
         return omgdv - self.d_constraint_adj(xv, self.n_func_adj(xv, omgdv))
 
     @jax.jit(static_argnums=(0,))

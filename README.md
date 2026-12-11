@@ -106,7 +106,8 @@ JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m jupyterlab
 ## Build the API documentation
 
 From the repository root, use the library's Python environment to build the
-[core and utilities reference](docs/index.md).
+[library reference](docs/index.md) for the core solvers, manifolds, models,
+and utilities.
 
 ```bash
 python -m pip install -r requirements-docs.txt

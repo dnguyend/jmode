@@ -11,14 +11,11 @@ from jmode.manifolds.linkage import TangentCircularLinkage
 
 
 class CircularLinkageLanding(ParametrizedODE):
-    """
-    Base setup for several problems
-    Include: initial velocity, constant force field
-    Apply an initial pulse to change velocity and
-    apply an affine force so at time T it lands at position with zero velocity
-    Constant force so we are there with zero velocity
-    so there are 2 alpha: velocity and force
-    a_drift, a_x
+    """Control the position and velocity of a closed linkage.
+
+    Use a :class:`~jmode.manifolds.linkage.TangentCircularLinkage` with
+    three parameter blocks for the constant force, its linear-in-time
+    coefficient, and the initial velocity adjustment.
     """
     def __init__(self, man, ambient_integrator, static_pars):
         n, _ = man.shape
@@ -36,14 +33,14 @@ class CircularLinkageLanding(ParametrizedODE):
         return a_drift_0, a_drift_1, a_x
 
     def x_0(self, alp):
-        """ initial point
-        """
+        """Return the fixed initial position and adjusted tangent velocity."""
         _, _, a_x = self._split_alpha(alp)
         return jnp.vstack(
             [self.x_0_base,
              self.v_0_base + self.man.base.aff_proj(self.x_0_base, a_x)])
 
     def vector_field(self, t, xv, alp):
+        """Return the velocity and constrained acceleration stacked by rows."""
         x, v = jnp.vsplit(xv, 2)
         a_drift_0, a_drift_1, _ = self._split_alpha(alp)
         return jnp.vstack(
@@ -52,8 +49,7 @@ class CircularLinkageLanding(ParametrizedODE):
              + self.man.base.aff_proj(x, 1/self.man.base.mass*(a_drift_1*t + a_drift_0))])
 
     def da_x_0_T(self, alp, b):
-        """ return jax.grad(lambda alp: jnp.sum(self.x_0(alp)*b))(alp)
-        """
+        """Pull back the initial-state cotangent to the velocity-adjustment block."""
         d, n = self.man.base.shape
         return jnp.vstack([jnp.zeros((2*d, n)),
                            self.man.base.aff_proj_T(

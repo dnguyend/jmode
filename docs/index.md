@@ -10,5 +10,7 @@ unconstrained and Flax NNX variants of the solver.
 quickstart
 core
 checkpointing
+manifolds
+models
 utils
 ```

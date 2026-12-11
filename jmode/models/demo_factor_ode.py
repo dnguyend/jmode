@@ -13,9 +13,10 @@ from ..core.parametrized_ode import ParametrizedODE
 
 
 class ParametrizedFactorODEDemo(ParametrizedODE):
-    """
-    simplest form:
-    brownian + a base density A x
+    """Project a time-dependent linear field onto the factor state constraints.
+
+    The drift acts on the flattened factor state. The final parameter block
+    displaces the initial state before retraction.
     """
     def __init__(self, man: Factor,
                  ambient_integrator_class: Type,
@@ -26,6 +27,7 @@ class ParametrizedFactorODEDemo(ParametrizedODE):
         self.x_0_base = jnp.zeros((n, p)).at[:p, :].set(jnp.eye(p))
 
     def bt(self, t):
+        """Return the affine scale from the first two entries of ``static_pars``."""
         return self.btpars[1]*t + self.btpars[0]
 
     def name(self):
@@ -40,14 +42,12 @@ class ParametrizedFactorODEDemo(ParametrizedODE):
         return a_drift_0, a_drift_1, a_x
 
     def x_0(self, alp):
-        """ initial point
-        """        
+        """Retract the displaced initial factor state."""
         _, _, a_x = self._split_alpha(alp)
         return self.man.approx_nearest(self.x_0_base + a_x)
 
     def inner(self, t, x, alp, xi, eta):
-        """ Inner product
-        """
+        """Return the Frobenius pairing of the directions divided by ``bt(t)``."""
         return 1/self.bt(t)*jnp.sum(xi*eta, axis=(0, 1))
 
     def _apply_alpha(self, t, x, a_drift_0, a_drift_1):
@@ -75,6 +75,7 @@ class ParametrizedFactorODEDemo(ParametrizedODE):
         return jnp.concatenate([ret0, ret1, jnp.zeros(n*p)])
 
     def vector_field(self, t, x, alp):
+        """Evaluate the linear drift and project it onto the state constraints."""
         a_drift_0, a_drift_1, a_x = self._split_alpha(alp)
         return self.man.aff_proj(x, self._apply_alpha(t, x, a_drift_0, a_drift_1))
 

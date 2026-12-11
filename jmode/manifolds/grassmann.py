@@ -8,6 +8,12 @@ from .global_manifold import GlobalManifold
 
 
 class Grassmann(GlobalManifold):
+    """Real ``p``-dimensional subspaces represented by ``(n, p)`` frames.
+
+    The columns of each representative are orthonormal. Use ``hproj`` for
+    horizontal directions that change the represented subspace.
+    """
+
     def __init__(self, shape: tuple[int, int] | list[int]) -> None:
         self.shape = shape
         n, p = shape
@@ -31,10 +37,12 @@ class Grassmann(GlobalManifold):
 
     @jit(static_argnums=(0,))    
     def hproj(self, x: Array, omg: Array) -> Array:
+        """Project each column of ``omg`` onto the complement of ``span(x)``."""
         return omg - x@(x.T@omg)
 
     @jit(static_argnums=(0,))    
     def hproj_T(self, x: Array, omg: Array) -> Array:
+        """Apply the transpose of the horizontal projector."""
         return self.hproj(x, omg)
 
     @jit(static_argnums=(0,))
@@ -106,9 +114,7 @@ class Grassmann(GlobalManifold):
     
     @jit(static_argnums=(0,))
     def approx_nearest(self, q: Array) -> Array:
-        """ find point on the manifold that
-        is nearest to q, same order as the nearest point
-        """
+        """Return the orthonormal polar factor of full-column-rank ``q``."""
         return jpolar(q)
 
     @jit(static_argnums=(0,))
@@ -121,8 +127,7 @@ class Grassmann(GlobalManifold):
     
     @jit(static_argnums=(0,))
     def d_approx_nearest(self, q: Array, dq: Array) -> tuple[Array, Array]:
-        """ derivative of approx_nearest
-        """
+        """Return the retracted frame and its derivative in direction ``dq``."""
         ei, ev = jla.eigh(q.T@q)
         vsig = jnp.sqrt(ei)
         isig = ev@((1/vsig)[:, None]*ev.T)
@@ -133,8 +138,7 @@ class Grassmann(GlobalManifold):
 
     @jit(static_argnums=(0,))
     def d_approx_nearest_T(self, q: Array, pp: Array) -> Array:
-        """ derivative of approx_nearest
-        """
+        """Pull the frame cotangent ``pp`` back through the polar retraction."""
         ei, ev = jla.eigh(q.T@q)
         vsig = jnp.sqrt(ei)
         isig = ev@((1/vsig)[:, None]*ev.T)
