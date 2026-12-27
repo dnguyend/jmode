@@ -22,29 +22,33 @@ of 0.01.
 | Case | Ring size `m` | Total damping `D` | Starting damping |
 | --- | ---: | ---: | --- |
 | (a) | 5 | 0.2 | Equal damping |
-| (b) | 5 | 0.0525 | `(0.0125, 0.0075, 0.0125, 0.0075, 0.0125)` |
 | (c) | 15 | 3.2 | Equal damping |
 
 The system has `m` oscillators in the ring and one driver. Case (a) caps
 total SLSQP iterations at 100. The reported case (a) resumed after iteration
-4. The reproduction command starts at the preset initial point. Cases (b)
-and (c) each allow up to five SLSQP runs and 200 total SLSQP iterations.
+4 and reached the cap in four runs. Case (c) has a limit of four SLSQP runs
+and 20 total iterations. The reported fit used 17 iterations in four runs.
+The reproduction command starts both cases at their preset initial points.
+The earlier case (b), with `m=5` and `D=0.0525`, remains available in the presets
+for standalone trials.
 
-Find `selected_fit_table.tex`, the three convergence plots, and
-`adjoint_storage_timing_table.tex` in `output/paper/paper_files/`. The timing
+Find `selected_fit_table.tex`, the two convergence plots, the supplementary
+`ring_restart_history_table.tex`, `adjoint_storage_timing_table.tex`, and
+`adjoint_scaling.pdf` in `output/paper/paper_files/`. The timing
 table compares forward integration, batched forward-mode JVPs, and adjoints
 with full storage and checkpointing. It measures CPU wall time after JIT
 warm-up at equal damping for `(m, D) = (5, 0.2)` and `(15, 3.0)`.
 Each fit directory contains `run.json` and its exact `preset.json`.
+`output/paper/ring_tables/selected_fit_summary.json` contains the full-precision
+initial and fitted damping vectors, rates, costs, and gradient norms.
 
 ## Run case (c) on its own
 
-The command below starts the fit at equal damping for `D=3.2` with a cap of
-five SLSQP runs.
+The command below starts the paper's fit at equal damping for `D=3.2`.
 
 ```bash
 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 python -m examples.lyapunov_exponents.run_ring_oscillator_trial \
-    --output output/ring_D3p2
+    --output output/ring_D3p2 --max-runs 4 --maxiter 20
 ```
 
 To resume an earlier trial, copy its `run.json` and `preset.json` into the
@@ -57,7 +61,7 @@ already completed. Both limits are cumulative.
 From the repository root, use a completed paper output directory.
 
 ```bash
-for case in a b c; do
+for case in a c; do
     JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 python -m examples.lyapunov_exponents.report_ring_oscillator_spectrum \
         --run "output/paper/ring_fit_${case}" --case "$case"
 done

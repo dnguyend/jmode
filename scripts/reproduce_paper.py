@@ -16,17 +16,25 @@ import sys
 import tempfile
 from time import perf_counter
 
-from paper_workflows import EXAMPLES, IPCA_INPUT, REPO, SECTION7_CASES, read_json, write_json
+from paper_workflows import EXAMPLES, IPCA_INPUT, PAPER_RING_CASES, REPO, SECTION7_CASES, read_json, write_json
 
 
 REQUIRED_FILES = {
+    "ambient_adjoint_example": ("ambient_adjoint_example.json", "ambient_adjoint_trace.npz",
+                                "ambient_adjoint_comparison.pdf", "ambient_adjoint_comparison_table.tex"),
     "linkage_5": ("constrained_dyn_5.pdf", "constrained_dyn_5.npz", "linkage_5_trajectory.pdf"),
     "linkage_20": ("constrained_dyn_20.pdf", "constrained_dyn_20.npz", "linkage_20_snapshots.pdf"),
     "linkage_accuracy": ("adjoint_accuracy.csv", "adjoint_accuracy_table.tex"),
-    **{f"ring_fit_{label}": ("run.json", "preset.json") for label in "abc"},
+    "linkage_order": ("step_size_convergence.csv", "step_size_convergence_summary.json",
+                      "step_size_convergence.pdf", "step_size_convergence_figure.tex", "step_size_order_table.tex"),
+    "linkage_baselines": ("comparison.json", "linkage_baseline_comparison_table.tex",
+                          "linkage_transpose_tolerance_table.tex"),
+    **{f"ring_fit_{label}": ("run.json", "preset.json") for label in PAPER_RING_CASES},
     **{f"ring_timing_{m}": ("timing.json",) for m in (5, 15)},
     "ring_tables": ("selected_fit_table.tex", "selected_fit_summary.json", "adjoint_storage_timing_table.tex",
-                    "adjoint_storage_timing.json", *(f"ring_convergence_{label}.pdf" for label in "abc")),
+                    "adjoint_storage_timing.json", "ring_restart_history_table.tex", "ring_restart_history.json",
+                    "adjoint_scaling.pdf", "adjoint_scaling.csv", "adjoint_scaling_figure.tex",
+                    *(f"ring_convergence_{label}.pdf" for label in PAPER_RING_CASES)),
     "ipca_panel": ("simulated/ipca_panels_RR.npy", "simulated/ipca_panels_ZR.npy"),
     "ipca_first_period": ("training_scores.npz", "training_progress.pdf", "training_progress_first_period_detail.pdf"),
     "ipca_windows": ("training_scores.npz", "r2_summary.json", "r2_summary.tex", "r2_by_window.pdf",
@@ -35,14 +43,25 @@ REQUIRED_FILES = {
 }
 
 COLLECTION = {
+    "ambient_adjoint_example.json": "ambient_adjoint_example/ambient_adjoint_example.json",
+    "ambient_adjoint_comparison.pdf": "ambient_adjoint_example/ambient_adjoint_comparison.pdf",
+    "ambient_adjoint_comparison_table.tex": "ambient_adjoint_example/ambient_adjoint_comparison_table.tex",
     "constrained_dyn_5.pdf": "linkage_5/constrained_dyn_5.pdf",
     "linkage_5_trajectory.pdf": "linkage_5/linkage_5_trajectory.pdf",
     "constrained_dyn_20.pdf": "linkage_20/constrained_dyn_20.pdf",
     "linkage_20_snapshots.pdf": "linkage_20/linkage_20_snapshots.pdf",
     "linkage_adjoint_accuracy_table.tex": "linkage_accuracy/adjoint_accuracy_table.tex",
+    "step_size_convergence.pdf": "linkage_order/step_size_convergence.pdf",
+    "step_size_convergence_figure.tex": "linkage_order/step_size_convergence_figure.tex",
+    "step_size_order_table.tex": "linkage_order/step_size_order_table.tex",
+    "linkage_baseline_comparison_table.tex": "linkage_baselines/linkage_baseline_comparison_table.tex",
+    "linkage_transpose_tolerance_table.tex": "linkage_baselines/linkage_transpose_tolerance_table.tex",
     "selected_fit_table.tex": "ring_tables/selected_fit_table.tex",
     "adjoint_storage_timing_table.tex": "ring_tables/adjoint_storage_timing_table.tex",
-    **{f"ring_convergence_{label}.pdf": f"ring_tables/ring_convergence_{label}.pdf" for label in "abc"},
+    "ring_restart_history_table.tex": "ring_tables/ring_restart_history_table.tex",
+    "adjoint_scaling.pdf": "ring_tables/adjoint_scaling.pdf",
+    "adjoint_scaling_figure.tex": "ring_tables/adjoint_scaling_figure.tex",
+    **{f"ring_convergence_{label}.pdf": f"ring_tables/ring_convergence_{label}.pdf" for label in PAPER_RING_CASES},
     "training_progress_first_period_detail.pdf": "ipca_first_period/training_progress_first_period_detail.pdf",
     "r2_by_window.pdf": "ipca_windows/r2_by_window.pdf",
     "neural_ipca_r2_summary.tex": "ipca_windows/r2_summary.tex",
