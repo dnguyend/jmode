@@ -38,3 +38,19 @@ The script saves `adjoint_accuracy.csv` and `adjoint_accuracy_table.tex`. Add
 `--resume` with the same output directory to continue an interrupted sweep.
 The full paper runner includes this sweep and collects its table as
 `linkage_adjoint_accuracy_table.tex`.
+
+## Supplementary convergence and gradient checks
+
+[compare_linkage_order.py](compare_linkage_order.py) compares the state,
+adjoint, and parameter gradient on successive grids with step sizes `h` and
+`h/2` for the five-node linkage at `T=10`.
+[compare_linkage_baselines.py](compare_linkage_baselines.py)
+compares ambient RK4, reverse-mode differentiation through 64 projection
+iterations, and the implicit adjoint on the same grid, then varies the transpose-solve
+tolerance for implicit midpoint.
+
+The paper runner includes both experiments. The successive-grid differences
+and order estimates are in `output/paper/linkage_order/`, and the baseline
+and tolerance results are in `output/paper/linkage_baselines/comparison.json`.
+Find `step_size_convergence.pdf`, `step_size_order_table.tex`, `linkage_baseline_comparison_table.tex`, and
+`linkage_transpose_tolerance_table.tex` in `output/paper/paper_files/`.
