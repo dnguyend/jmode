@@ -183,15 +183,15 @@ For an order-$r$ error expansion, successive-grid differences are of order $h^r$
   $2\times10^{-13}$. Dashed lines indicate the theoretical orders.}
   \label{fig:linkage-step-size-convergence}
 \end{figure}
-\Cref{tab:linkage-self-convergence-orders} gives the observed orders.
+The observed convergence orders are reported in Section~5.1 of the main text.
 """)
     lines = [r"% Requires \usepackage{booktabs}.", r"\begin{table}[tbp]", r"\centering\small",
-             r"\caption{Observed convergence orders from log--log least-squares fits over the four finest step sizes.}",
-             r"\label{tab:linkage-self-convergence-orders}", r"\begin{tabular}{@{}lrrr@{}}", r"\toprule",
-             r"Method & State & Adjoint & Gradient \\", r"\midrule"]
-    for name, _, _ in METHODS:
+             r"\caption{Observed convergence orders for the five-node linkage at $T=10$, estimated by log--log least-squares fits of successive-grid differences over the four finest step-size pairs.}",
+             r"\label{tab:linkage-self-convergence-orders}", r"\begin{tabular}{@{}lrrrr@{}}", r"\toprule",
+             r"Method & Predicted order & State & Adjoint & Parameter gradient \\", r"\midrule"]
+    for name, _, order in METHODS:
         values = [f"{slopes[name][key]:.3f}" for key in ("state", "adjoint", "gradient")]
-        lines.append(" & ".join((name, *values)) + r" \\")
+        lines.append(" & ".join((name, str(order), *values)) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}"])
     (output / "step_size_order_table.tex").write_text("\n".join(lines) + "\n")
 
