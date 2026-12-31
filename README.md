@@ -122,6 +122,21 @@ uses the training horizon. The `Fit time` line in
 | [Lyapunov exponents](examples/lyapunov_exponents/README.md) | Optimize ring oscillator damping and compare gradient accuracy and timings. |
 | [Neural IPCA](examples/neural_ipca/README.md) | Simulate return statistics, fit a neural ODE in expanding windows, and check gradients on a large synthetic panel. |
 
+Before opening the first-window or expanding-window Neural IPCA notebooks,
+generate the simulated panel from the saved model and characteristic data.
+
+```bash
+JAX_PLATFORMS=cpu PYTHONPATH=. python examples/neural_ipca/generate_neural_ipca_data.py \
+  --load-checkpoint output/neural_ipca/reports/alp_gen.msgpack \
+  --noise-std 0.02615091038497827 --seed 0 \
+  --output-dir output/neural_ipca/simulated_gaussian
+```
+
+Both notebooks read the simulated return statistics from
+`output/neural_ipca/simulated_gaussian/`. The generator requires a new output
+directory. See the [Neural IPCA README](examples/neural_ipca/README.md#generate-the-simulated-panel)
+for the required inputs and how to use a different directory.
+
 The command-line runner executes without a Jupyter server. For interactive
 notebooks, install JupyterLab in the same environment and launch it from the
 repository root.
