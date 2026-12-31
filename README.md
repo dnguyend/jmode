@@ -146,11 +146,12 @@ python -m pip install -r requirements-notebooks.txt
 JAX_PLATFORMS=cpu PYTHONPATH="$PWD" python -m jupyterlab
 ```
 
-## Build the API documentation
+## Documentation
 
-From the repository root, use the library's Python environment to build the
-[library reference](docs/index.md) for the core solvers, manifolds, models,
-and utilities.
+The [online documentation](https://dnguyend.github.io/jmode/) covers the core
+solvers, manifolds, models, and utilities. From the repository root, use the
+library's Python environment to build a local copy of the
+[library reference](docs/index.md).
 
 ```bash
 python -m pip install -r requirements-docs.txt
@@ -158,6 +159,12 @@ python -m sphinx -W -b html docs docs/_build/html
 ```
 
 Open `docs/_build/html/index.html` in your browser.
+
+The [documentation workflow](.github/workflows/docs.yml) rebuilds and
+publishes the Sphinx site on each push to `main`. To enable publishing, select
+**GitHub Actions** under the Pages publishing source in the repository
+settings. A manual rebuild is also available through the **Documentation**
+workflow in the Actions tab.
 
 ## Run the regression tests
 
