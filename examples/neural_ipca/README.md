@@ -24,14 +24,15 @@ simulated-panel notebooks.
 JAX_PLATFORMS=cpu PYTHONPATH=. python examples/neural_ipca/generate_neural_ipca_data.py \
   --load-checkpoint output/neural_ipca/reports/alp_gen.msgpack \
   --noise-std 0.02615091038497827 --seed 0 \
-  --output-dir output/neural_ipca/reports/gaussian_noise_0.15_seed_0
+  --output-dir output/neural_ipca/simulated_gaussian
 ```
 
-Choose an `--output-dir` path that doesn’t exist yet. The script creates the
-directory and writes `ipca_panels_RR.npy` and `ipca_panels_ZR.npy` there. Both
-notebooks can then run in either order. Different LAPACK builds can choose
-different eigenvector signs for `ZZ`, which can change the draw from the
-same seed.
+The script creates the directory and writes `ipca_panels_RR.npy` and
+`ipca_panels_ZR.npy` there. Both notebooks use this directory by default and
+can then run in either order. Choose a fresh `--output-dir` for another
+simulation, and set `PANEL_PREFIX` in the notebook settings to that directory
+followed by `ipca_panels`. Different LAPACK builds can choose different
+eigenvector signs for `ZZ`, which can change the draw from the same seed.
 
 ## Run the notebooks
 
